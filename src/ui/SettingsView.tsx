@@ -1,8 +1,21 @@
-// Settings: handedness, units, height, mat size, ball line, chime, calibration reset.
+// Settings: handedness, units, height, mat size, ball line, mat colour, chime, calibration reset,
+// setup guide, build version, diagnostics.
 import type { Settings } from '../store/settings.ts';
+import { DEFAULT_MAT_COLOR, type MatColor } from '../vision/matColor.ts';
+import { versionLabel } from '../version.ts';
 import { Sheet } from './v2/Sheet.tsx';
 
-export function SettingsView({ s, set, onClose, onRerunSetup }: { s: Settings; set: (p: Partial<Settings>) => void; onClose: () => void; onRerunSetup?: () => void }) {
+export function SettingsView({ s, set, onClose, onMatDebug, onSaveDiagnostics, updateStatus, onRerunSetup }: {
+  s: Settings;
+  set: (p: Partial<Settings>) => void;
+  onClose: () => void;
+  onMatDebug?: () => void;
+  onSaveDiagnostics?: () => void;
+  updateStatus?: string;
+  onRerunSetup?: () => void;
+}) {
+  const mc = s.matColor;
+  const setMc = (p: Partial<MatColor>) => set({ matColor: { ...mc, ...p } });
   return (
     <Sheet testid="settings" title="Settings" onClose={onClose}>
       <div className="space-y-4 text-sm">
@@ -13,10 +26,10 @@ export function SettingsView({ s, set, onClose, onRerunSetup }: { s: Settings; s
         <Seg value={s.units} options={[['yards', 'Yards'], ['metres', 'Metres']]} onChange={(v) => set({ units: v })} />
       </Row>
       <Row label={`Height ${s.heightCm} cm`}>
-        <input type="range" min={140} max={210} value={s.heightCm} onChange={(e) => set({ heightCm: Number(e.target.value) })} className="w-full accent-[var(--accent)]" />
+        <input aria-label="Height" type="range" min={140} max={210} value={s.heightCm} onChange={(e) => set({ heightCm: Number(e.target.value) })} className="w-full accent-[var(--accent)]" />
       </Row>
       <Row label="Mat size (cm)">
-        <div className="flex gap-2 items-center">
+        <div className="flex flex-wrap gap-2 items-center">
           <input aria-label="mat width" type="number" min={30} max={200} value={s.matWidthCm} onChange={(e) => set({ matWidthCm: Number(e.target.value) || 60, ballLineCm: Math.min(s.ballLineCm, Number(e.target.value) || 60) })} className="w-20 h-9 px-2 rounded-lg bg-white/10 border border-line" />
           ×
           <input aria-label="mat depth" type="number" min={15} max={200} value={s.matDepthCm} onChange={(e) => set({ matDepthCm: Number(e.target.value) || 30 })} className="w-20 h-9 px-2 rounded-lg bg-white/10 border border-line" />
@@ -24,7 +37,20 @@ export function SettingsView({ s, set, onClose, onRerunSetup }: { s: Settings; s
         </div>
       </Row>
       <Row label={`Ball line ${s.ballLineCm.toFixed(0)} cm along the mat${s.ballLineCm === s.matWidthCm / 2 ? ' (centre)' : ''}`}>
-        <input type="range" min={0} max={s.matWidthCm} step={0.5} value={s.ballLineCm} onChange={(e) => set({ ballLineCm: Number(e.target.value) })} className="w-full accent-[var(--accent)]" />
+        <input aria-label="Ball line" type="range" min={0} max={s.matWidthCm} step={0.5} value={s.ballLineCm} onChange={(e) => set({ ballLineCm: Number(e.target.value) })} className="w-full accent-[var(--accent)]" />
+      </Row>
+      <Row label={`Mat colour: hue ${mc.hueMin}–${mc.hueMax}°`}>
+        <div data-testid="mat-color" className="grid grid-cols-[6.5rem_1fr_2.8rem] gap-x-2 gap-y-1 items-center text-xs">
+          <Slider label="Hue from" value={mc.hueMin} min={0} max={359} step={1} onChange={(v) => setMc({ hueMin: v })} />
+          <Slider label="Hue to" value={mc.hueMax} min={0} max={359} step={1} onChange={(v) => setMc({ hueMax: v })} />
+          <Slider label="Saturation ≥" value={mc.satMin} min={0} max={1} step={0.01} onChange={(v) => setMc({ satMin: v })} />
+          <Slider label="Brightness ≥" value={mc.valMin} min={0} max={1} step={0.01} onChange={(v) => setMc({ valMin: v })} />
+          <Slider label="Min area %" value={mc.minAreaPct} min={0.1} max={20} step={0.1} onChange={(v) => setMc({ minAreaPct: v })} />
+        </div>
+        <div className="flex flex-wrap gap-2 pt-1">
+          <button className="btn h-8 min-h-8 text-xs" onClick={() => set({ matColor: DEFAULT_MAT_COLOR })}>Defaults (green mat)</button>
+          {onMatDebug && <button className="btn h-8 min-h-8 text-xs" onClick={onMatDebug}>Mat debug / learn from a tap</button>}
+        </div>
       </Row>
       <Row label="Address chime">
         <Seg value={s.chime ? 'on' : 'off'} options={[['on', 'On'], ['off', 'Off']]} onChange={(v) => set({ chime: v === 'on' })} />
@@ -45,15 +71,34 @@ export function SettingsView({ s, set, onClose, onRerunSetup }: { s: Settings; s
           <button className="btn" onClick={onRerunSetup}>Run the setup guide again</button>
         </Row>
       )}
+      <Row label="Version">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span data-testid="settings-version" className="font-mono">{versionLabel()}</span>
+          {updateStatus && <span className="text-ink-3">{updateStatus}</span>}
+          {onSaveDiagnostics && (
+            <button data-testid="save-diagnostics" className="btn h-8 min-h-8 text-xs" onClick={onSaveDiagnostics}>Save diagnostics</button>
+          )}
+        </div>
+      </Row>
       <p className="text-xs text-ink-3">Everything stays on this device (localStorage and IndexedDB). No account, no server.</p>
       </div>
     </Sheet>
   );
 }
 
+function Slider({ label, value, min, max, step, onChange }: { label: string; value: number; min: number; max: number; step: number; onChange: (v: number) => void }) {
+  return (
+    <>
+      <span className="text-ink-2">{label}</span>
+      <input aria-label={label} type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(Number(e.target.value))} className="w-full accent-[var(--accent)]" />
+      <span className="tabular-nums text-right font-mono">{step < 1 ? value.toFixed(2) : value}</span>
+    </>
+  );
+}
+
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="space-y-1">
+    <div className="space-y-1.5">
       <div className="label">{label}</div>
       {children}
     </div>

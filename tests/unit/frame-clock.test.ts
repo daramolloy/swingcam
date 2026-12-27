@@ -76,6 +76,33 @@ describe('FrameClock', () => {
     expect(c.source).toBe('rvfc');
   });
 
+  it('falls back to a 30 Hz timer when polling sees nothing move but the video says it plays', () => {
+    const c = new FrameClock(false);
+    // readyState 4, not paused, but neither the frame counter nor currentTime moves (seen on iOS)
+    let to = false;
+    for (let k = 0; k < 8 && !to; k++) to = c.watchdog(k * 500, 0, { playing: true });
+    expect(to).toBe(true);
+    expect(c.source).toBe('timer');
+    // in timer mode every 1/30 s slot is a frame
+    let n = 0;
+    for (let t = 0; t < 1000; t += 1000 / 120) if (c.frame(5000 + t, c.timerKey(5000 + t)) !== null) n++;
+    expect(n).toBeGreaterThanOrEqual(29);
+    expect(n).toBeLessThanOrEqual(31);
+  });
+
+  it('does not use the timer while the video is paused or has no data', () => {
+    const c = new FrameClock(false);
+    for (let k = 0; k < 10; k++) expect(c.watchdog(k * 500, 0, { playing: false })).toBe(false);
+    expect(c.source).toBe('currentTime');
+  });
+
+  it('reports the age of the last frame', () => {
+    const c = new FrameClock(true);
+    expect(c.lastFrameAgeMs(100)).toBeNull();
+    c.frame(100, 0);
+    expect(c.lastFrameAgeMs(350)).toBe(250);
+  });
+
   it('does not switch when rVFC delivers frames, or when the video is stuck', () => {
     const c = new FrameClock(true);
     for (let k = 0; k < 10; k++) {

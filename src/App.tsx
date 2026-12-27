@@ -23,6 +23,12 @@ import { DrillHud, DrillsView } from './ui/v2/DrillsView.tsx';
 import { isOnboarded, Onboarding, setOnboarded, type FrameCheck } from './ui/v2/Onboarding.tsx';
 import { ShotHud } from './ui/v2/ShotHud.tsx';
 import { StatsView } from './ui/v2/StatsView.tsx';
+import { MatDebugOverlay, MatDebugPanel } from './ui/MatDebugView.tsx';
+import { learnColor } from './vision/matColor.ts';
+import type { FitDebug } from './vision/matFit.ts';
+import { buildDiagnostics, shareOrDownload } from './diag/diagnostics.ts';
+import { onUpdateStatus } from './pwa/updateStatus.ts';
+import { versionLabel } from './version.ts';
 
 /** Shots from this app start on count as the session. */
 const SESSION_START = Date.now();
@@ -60,13 +66,91 @@ export default function App() {
   const [drill, setDrill] = useState<DrillRun | null>(null);
   const drillRef = useRef<{ run: DrillRun; saved: boolean } | null>(null);
   const [drillsSaved, setDrillsSaved] = useState(0);
+  const [matDebugOpen, setMatDebugOpen] = useState(false);
+  const [matDebug, setMatDebug] = useState<FitDebug | null>(null);
+  const [learning, setLearning] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState('');
+  const [diag, setDiag] = useState<{ msg: string; file?: File } | null>(null);
+  const lastImageRef = useRef<ImageData | null>(null);
+  const [cvReady, setCvReady] = useState(false);
+
+  useEffect(() => onUpdateStatus((st) => setUpdateStatus(st)), []);
+
+  /** The current camera frame, full resolution, unmirrored (null before the camera runs). */
+  function grabFrame(): ImageData | null {
+    const v = videoRef.current, session = sessionRef.current;
+    if (!v || !session || !v.videoWidth) return null;
+    const img = session.still(v, performance.now() / 1000).image;
+    lastImageRef.current = img;
+    return img;
+  }
+
+  function refreshMatDebug() {
+    const img = grabFrame();
+    if (img) setMatDebug(matRef.current.debugFit(img));
+  }
+
+  // Mat debug runs the auto fit live (about 1.5 times a second) only while it is open
+  useEffect(() => {
+    if (!matDebugOpen || status !== 'live') return;
+    refreshMatDebug();
+    const id = setInterval(refreshMatDebug, 700);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [matDebugOpen, status]);
+
+  function resetMat() {
+    setSettings({ manualCorners: null });
+    setEditMat(false);
+    const st = matRef.current.reset(grabFrame());
+    setMatStatus({ ...st });
+    if (matDebugOpen) setMatDebug(matRef.current.lastDebug);
+  }
+
+  function learnAt(pt: Pt) {
+    const img = lastImageRef.current ?? grabFrame();
+    setLearning(false);
+    if (!img) return;
+    const color = learnColor(img, pt.x, pt.y);
+    setSettings({ matColor: color });
+    setMatDebug(matRef.current.debugFit(img));
+  }
+
+  async function saveDiagnostics() {
+    setDiag({ msg: 'Building diagnostics…' });
+    try {
+      const frame = grabFrame();
+      const mat = matRef.current;
+      const dbg = frame && mat.cv ? mat.debugFit(frame) : mat.lastDebug;
+      const { file } = await buildDiagnostics({
+        engine: engineRef.current?.debug ?? null,
+        probeText: probeRef.current?.textContent ?? '',
+        settings: settingsRef.current,
+        mat: mat.status,
+        matDebug: dbg,
+        frame,
+        track: streamRef.current?.getVideoTracks()[0] ?? null,
+      });
+      await deliver(file);
+    } catch (e) {
+      setDiag({ msg: `Diagnostics failed: ${e instanceof Error ? e.message : String(e)}` });
+    }
+  }
+
+  async function deliver(file: File) {
+    const how = await shareOrDownload(file);
+    if (how === 'needs-tap') setDiag({ msg: 'Diagnostics ready.', file });
+    else setDiag({ msg: how === 'shared' ? `Shared ${file.name}` : how === 'downloaded' ? `Saved ${file.name}` : 'Share cancelled.', file: how === 'cancelled' ? file : undefined });
+    (window as unknown as { __swingcamDiag?: string }).__swingcamDiag = how;
+  }
 
   function setSettings(patch: Partial<Settings>) {
     const next = { ...settingsRef.current, ...patch };
     settingsRef.current = next;
     setSettingsState(next);
     saveSettings(next);
-    matRef.current.configure(next.matWidthCm, next.matDepthCm, next.ballLineCm, next.manualCorners);
+    matRef.current.configure(next.matWidthCm, next.matDepthCm, next.ballLineCm, next.manualCorners, next.matColor);
+    if (patch.manualCorners) setMatStatus({ ...matRef.current.status });
     if (patch.handedness) sessionRef.current?.setHandedness(next.handedness);
   }
 
@@ -123,6 +207,9 @@ export default function App() {
   async function start() {
     setStatus('starting');
     unlockAudio();
+    // iOS WebKit: a play() inside the tap marks the element as started by the user, so the
+    // camera stream set a moment later may play (the empty element's play() itself just fails)
+    videoRef.current?.play().catch(() => {});
     try {
       const params = new URLSearchParams(location.search);
       const clip = params.get('clip');
@@ -151,7 +238,7 @@ export default function App() {
       engineRef.current = eng;
       const mat = matRef.current;
       const s = settingsRef.current;
-      mat.configure(s.matWidthCm, s.matDepthCm, s.ballLineCm, s.manualCorners);
+      mat.configure(s.matWidthCm, s.matDepthCm, s.ballLineCm, s.manualCorners, s.matColor);
       mat.onChange = (st) => {
         setMatStatus({ ...st });
         (eng.debug as unknown as { mat: unknown }).mat = st.fit ? { corners: st.fit.corners, source: st.source, warning: st.warning, pxPerCm: st.fit.pxPerCm, fitMs: st.fitMs } : null;
@@ -186,7 +273,7 @@ export default function App() {
       });
       await eng.start();
       // OpenCV.js (13 MB) loads in the background; the mat is fitted once it is ready
-      mat.init().catch((e) => setError(String(e)));
+      mat.init().then(() => setCvReady(true), (e) => setError(String(e)));
       setStatus('live');
       document.body.dataset.ready = '1';
     } catch (e) {
@@ -252,6 +339,8 @@ export default function App() {
   const units = settings.units;
   const toggle = (s: Exclude<Side, null>) => setSide(side === s ? null : s);
   const showGuide = guide !== null || status !== 'live';
+  // the mat tools need the bottom of the picture (where the mat is) free
+  const matTools = editMat || matDebugOpen;
 
   return (
     <div className="fixed inset-0 bg-black text-ink overflow-hidden">
@@ -260,6 +349,7 @@ export default function App() {
         {/* rendered (not display:none) and muted + playsInline + autoPlay: iOS WebKit only delivers frames to a playing, rendered inline video */}
         <video ref={videoRef} className="absolute inset-0 w-full h-full object-contain" playsInline muted autoPlay />
         <canvas ref={overlayRef} className="absolute inset-0 w-full h-full object-contain pointer-events-none" />
+        {matDebugOpen && <MatDebugOverlay debug={matDebug} w={videoSize.w} h={videoSize.h} learning={learning} onTap={learnAt} />}
         {editMat && corners && (
           <MatEditor w={videoSize.w} h={videoSize.h} corners={corners} onChange={(c) => setSettings({ manualCorners: { w: videoSize.w, h: videoSize.h, corners: c } })} />
         )}
@@ -279,9 +369,15 @@ export default function App() {
             READY
           </div>
           {status === 'live' && (
-            <button data-testid="mat-button" className="chip shrink-0" aria-pressed={editMat} onClick={() => setEditMat(!editMat)}>
-              Mat {matStatus?.source === 'manual' ? '· locked' : matStatus?.fit ? '✓' : '?'}
-            </button>
+            <div className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar">
+              <button data-testid="mat-button" className="chip shrink-0" aria-pressed={editMat} onClick={() => setEditMat(!editMat)}>
+                Mat {matStatus?.source === 'manual' ? '(manual)' : matStatus?.fit ? '✓' : '?'}
+              </button>
+              <button data-testid="reset-mat" className="chip shrink-0" onClick={resetMat}>Reset mat</button>
+              <button data-testid="mat-debug-button" className="chip shrink-0" aria-pressed={matDebugOpen} onClick={() => { setMatDebugOpen(!matDebugOpen); setLearning(false); }}>
+                Mat debug
+              </button>
+            </div>
           )}
           <div className="flex-1" />
           <nav data-testid="nav" aria-label="Main" className="flex items-center gap-1 shrink-0">
@@ -300,25 +396,63 @@ export default function App() {
         </div>
       </header>
 
-      {matStatus?.warning && (
-        <div data-testid="mat-warning" role="alert" className="absolute z-10 top-[6.5rem] left-1/2 -translate-x-1/2 max-w-[min(24rem,calc(100%-1rem))] px-3 py-1.5 rounded-xl bg-amber/95 text-[#1c1300] text-xs font-medium">
-          {matStatus.warning}
+      {(matStatus?.warning || matStatus?.notice) && !matDebugOpen && (
+        <div className="absolute z-10 top-[6.5rem] left-1/2 -translate-x-1/2 w-max max-w-[min(24rem,calc(100%-1rem))] space-y-1">
+          {matStatus.warning && (
+            <div data-testid="mat-warning" role="alert" className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-amber/95 text-[#1c1300] text-xs font-medium">
+              <span className="flex-1">{matStatus.warning}</span>
+              {(matStatus.offerReset || !matStatus.fit) && (
+                <button data-testid="mat-warning-reset" className="px-2 py-0.5 rounded-lg bg-black/80 text-white font-semibold" onClick={resetMat}>Reset mat</button>
+              )}
+            </div>
+          )}
+          {matStatus.notice && (
+            <div data-testid="mat-notice" role="status" className={`px-3 py-1.5 rounded-xl text-xs glass ${matStatus.fit ? 'text-accent' : 'text-danger'}`}>{matStatus.notice}</div>
+          )}
+        </div>
+      )}
+      {matDebugOpen && (
+        <div className="absolute z-20 left-2 sm:left-3 top-[6.5rem] w-[min(46vw,460px)] portrait:w-auto portrait:right-2 max-h-[calc(100%-7rem)] overflow-y-auto scroll-thin">
+          <MatDebugPanel
+            debug={matDebug}
+            learning={learning}
+            cvReady={cvReady}
+            onLearn={() => setLearning(!learning)}
+            onCorners={() => { setMatDebugOpen(false); setEditMat(true); }}
+            onReset={resetMat}
+            onSave={saveDiagnostics}
+            onClose={() => { setMatDebugOpen(false); setLearning(false); }}
+          />
+        </div>
+      )}
+      {diag && (
+        <div data-testid="diag-status" role="status" className="absolute z-30 bottom-20 left-1/2 -translate-x-1/2 w-max max-w-[calc(100%-1rem)] flex items-center gap-2 px-3 py-2 rounded-xl panel text-xs">
+          <span>{diag.msg}</span>
+          {diag.file && <button className="btn btn-primary h-8 min-h-8 text-xs" onClick={() => deliver(diag.file!)}>Share file</button>}
+          <button className="btn btn-icon h-8 min-h-8" aria-label="Close" onClick={() => setDiag(null)}>✕</button>
         </div>
       )}
       {editMat && (
         <div className="absolute z-20 left-1/2 -translate-x-1/2 top-[9rem] flex gap-2">
           <button className="btn btn-primary" onClick={() => setEditMat(false)}>Done</button>
-          <button className="btn glass" onClick={() => { setSettings({ manualCorners: null }); setEditMat(false); }}>Reset to auto</button>
+          <button className="btn glass" onClick={resetMat}>Reset to auto</button>
+        </div>
+      )}
+      {updateStatus.startsWith('new version') && (
+        <div data-testid="update-banner" role="status" className="absolute z-30 top-[max(0.5rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 flex items-center gap-2 px-3 h-9 rounded-full btn-primary text-sm font-semibold">
+          {updateStatus === 'new version, reloading' ? 'New version, reloading…' : 'New version'}
+          {updateStatus === 'new version, reload' && <button className="px-2 rounded-full bg-black/80 text-white" onClick={() => location.reload()}>Reload</button>}
         </div>
       )}
 
       <div
         ref={probeRef}
         data-testid="probe"
-        className="absolute z-10 right-2 sm:right-3 top-[6.25rem] max-w-[min(17rem,calc(100%-1rem))] px-2 py-1 rounded-lg glass font-mono text-[11px] leading-snug text-ink-2 break-words"
+        className="absolute z-10 right-2 sm:right-3 top-[6.25rem] max-w-[min(20rem,calc(100%-1rem))] px-2 py-1 rounded-lg glass font-mono text-[11px] leading-snug text-ink-2 break-words whitespace-pre-line"
         onClick={() => engineRef.current?.resume()}
       >
-        camera off · fps —
+        {versionLabel()}
+        {'\n'}camera off · fps —
       </div>
       {status === 'live' && videoSize.h > videoSize.w && (
         <div data-testid="portrait-note" className="absolute z-10 left-2 right-2 top-[9.5rem] mx-auto max-w-md px-3 py-1.5 rounded-xl glass text-xs text-ink-2">
@@ -328,7 +462,7 @@ export default function App() {
 
       {drill && <DrillHud run={drill} onEnd={endDrill} />}
 
-      {shot && confidence && !(showGuide && side === null) && (
+      {shot && confidence && !(showGuide && side === null) && !matTools && (
         <ShotHud shot={shot} units={units} confidence={confidence} onOpen={() => { setShowShot(true); setSide('shot'); }} />
       )}
 
@@ -336,7 +470,17 @@ export default function App() {
         <ShotPanel shot={shot} previous={history} units={units} confidence={confidence ?? undefined} onClose={() => { setShowShot(false); setSide(null); }} onCalibrate={calibrate} />
       )}
       {side === 'history' && <HistoryView units={units} refresh={saved} onClose={() => setSide(null)} />}
-      {side === 'settings' && <SettingsView s={settings} set={setSettings} onClose={() => setSide(null)} onRerunSetup={rerunGuide} />}
+      {side === 'settings' && (
+        <SettingsView
+          s={settings}
+          set={setSettings}
+          onClose={() => setSide(null)}
+          onMatDebug={status === 'live' ? () => { setSide(null); setMatDebugOpen(true); } : undefined}
+          onSaveDiagnostics={saveDiagnostics}
+          updateStatus={updateStatus}
+          onRerunSetup={rerunGuide}
+        />
+      )}
       {side === 'stats' && <StatsView units={units} refresh={saved} sessionStart={SESSION_START} onClose={() => setSide(null)} />}
       {side === 'drills' && <DrillsView onStart={startDrill} onClose={() => setSide(null)} refresh={drillsSaved} />}
 
@@ -353,6 +497,8 @@ export default function App() {
           onLockMat={lockMat}
           onAdjustMat={() => setEditMat(true)}
           onFinish={finishGuide}
+          hidden={matTools}
+          footer={<p data-testid="start-version" className="mt-3 text-[11px] text-ink-3 font-mono">{versionLabel()}{updateStatus ? ` · ${updateStatus}` : ''}</p>}
         />
       )}
     </div>

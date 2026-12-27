@@ -23,7 +23,7 @@ const STEPS: { id: Exclude<OnboardStep, 'done'>; name: string }[] = [
   { id: 'swing', name: 'Swing' },
 ];
 
-export function Onboarding({ status, error, onStart, frame, mat, shots, onLockMat, onAdjustMat, onFinish, guided }: {
+export function Onboarding({ status, error, onStart, frame, mat, shots, onLockMat, onAdjustMat, onFinish, guided, hidden, footer }: {
   status: 'off' | 'starting' | 'live' | 'error';
   error: string;
   onStart: () => void;
@@ -35,6 +35,9 @@ export function Onboarding({ status, error, onStart, frame, mat, shots, onLockMa
   onFinish: () => void;
   /** false: a returning user, show only the start card */
   guided: boolean;
+  /** hidden (kept mounted) while the mat tools need the bottom of the picture */
+  hidden?: boolean;
+  footer?: React.ReactNode;
 }) {
   const [step, setStep] = useState<OnboardStep>('place');
   const [check, setCheck] = useState<FrameCheck>({ person: false, fullBody: false, fps: 0 });
@@ -101,6 +104,7 @@ export function Onboarding({ status, error, onStart, frame, mat, shots, onLockMa
             {status === 'starting' ? 'Starting…' : 'Start camera'}
           </button>
           {status === 'error' && <p role="alert" className="mt-3 text-danger text-sm">{error}</p>}
+          {footer}
         </section>
       </div>
     );
@@ -112,6 +116,7 @@ export function Onboarding({ status, error, onStart, frame, mat, shots, onLockMa
       data-step={step}
       aria-labelledby="ob-step"
       aria-live="polite"
+      hidden={hidden}
       className="enter panel absolute z-10 left-2 right-2 bottom-2 p-4
         landscape:right-auto landscape:left-3 landscape:bottom-3 landscape:w-[min(26rem,calc(54vw))]
         md:right-auto md:left-3 md:bottom-3 md:w-[26rem]"

@@ -101,6 +101,68 @@ dispersion plot and per-club averages.
   273 yd (published 275).
 - **Range**: Three.js flat range with yardage flags and a glowing arc, rendered on demand.
 
+## Troubleshooting on the device
+
+- **Which build is running?** The probe panel (first line), the start screen and Settings → Version
+  show `v<git sha> · built <day> <month> <hh:mm>` (`-dirty` = built with uncommitted changes). The
+  service worker takes over as soon as a new build is cached (`skipWaiting` + `clients.claim`); the
+  page checks for a new `sw.js` on every load and whenever it becomes visible again, says
+  *New version, reloading…* and reloads once (a second change within 30 s only offers a Reload button,
+  so it can never loop). Page loads are network-first (3 s timeout), so a deploy shows up on the next
+  load when online.
+- **Probe lines.** 1: version. 2: resolution, measured fps (asked fps), `polled` or `timer` when
+  `requestVideoFrameCallback` is missing or silent (polling the decoded-frame counter; the timer
+  processes the element at 30 Hz when nothing at all moves although the video says it is playing).
+  3: frames received, age of the last frame, `readyState`, playing or paused, `rVFC yes/no`.
+  4: pose times (warm-up and steady state per delegate). Errors from the frame loop follow.
+- **Camera.** The visible preview is the camera `<video>` itself (muted, `playsinline`, autoplay,
+  mirrored with a CSS transform, overlay canvas on top); `play()` runs inside the Start camera tap;
+  pose reads frames from that same element. Tap the probe to resume a paused video.
+- **Mat.** *Reset mat* (top bar, always visible) clears the saved corners and any manual edits,
+  fits again at once and says what came out (`Mat found (poly, 2.0 mm per px)` or the reason it
+  was not). It is offered again next to the warning when the re-fit at address finds the mat moved.
+  *Mat debug* shows the fit live: the mat-colour mask (magenta), every candidate blob (red =
+  rejected, grey = not used) with its fitted 4-gon, the chosen quadrilateral (green) and, in the
+  panel, each candidate's area, fill and the reason it was rejected (too small, not four-sided, cut
+  off by the frame edge). *Learn colour* then a tap on a plain part of the mat sets the hue range
+  and the saturation and brightness floors from the pixels around the tap. Settings → Mat colour has
+  the same thresholds as sliders (hue range in degrees, saturation ≥, brightness ≥, minimum area in
+  % of the frame) and a Defaults button (hue 70–170°, saturation ≥ 0.12, brightness ≥ 0.12, area ≥
+  0.5 %: a green turf mat, also pale fibres under warm light; wood, grey and beige floors and white
+  lines are out). *Drag corners* (or the Mat button) always works, fit or no fit.
+
+### Diagnostics file
+
+*Save diagnostics* (Settings → Version, or the Mat debug panel) builds one zip and hands it to the
+share sheet (AirDrop, Mail, Save to Files). If iOS refuses the share because building the file took
+too long after the tap, a *Share file* button appears; where there is no share sheet the file is
+downloaded. Name: `swingcam-diag-<sha>-<yyyymmdd>-<hhmmss>.zip` (time in UTC). The zip is stored
+(not compressed) and holds:
+
+| File | Content |
+| --- | --- |
+| `diagnostics.json` | see below |
+| `frame.png` | the current camera frame, full resolution, **unmirrored** (what the pipeline sees) |
+| `mask.png` | the mat-colour mask after morphology, white = mat colour, same size as the frame |
+| `mat-debug.png` | the frame with the mask (magenta), the candidates and the chosen quadrilateral drawn on it |
+
+`diagnostics.json` (`"format": "swingcam-diagnostics/1"`):
+
+| Key | Content |
+| --- | --- |
+| `createdAt` | ISO time |
+| `version` | `{ sha, builtAt }` of the build |
+| `device` | `userAgent`, `platform`, `screen` (`width`, `height`, `dpr`, `orientation`), `viewport`, `standalone` (home-screen app) |
+| `probe` | the probe panel text, lines separated by `\n` |
+| `engine` | `camera` (`width`, `height`, `fps`, `frames`, `settingsFps`), `pose` (`frames`, `detected`, `delegate`, `ms` steady, `warmupMs`, `gpuMs`, `cpuMs`, `summary`), `video` (`state`, `source` rvfc/currentTime/timer, `paused`, `readyState`, `frames`, `lastFrameAgeMs`, `rvfc`), `errors` (last 5), `state` |
+| `camera` | the video track: `label`, `readyState`, `muted`, `settings` (`getSettings()`: width, height, frameRate, facingMode, …) and `capabilities` (`getCapabilities()`, null where missing) |
+| `settings` | all settings, including `matColor` and `manualCorners` |
+| `mat` | `source` (auto/manual/none), `warning`, `reason`, `fitMs`, `fit` (`method`, `corners` TL TR BR BL in frame px, `pxPerCm`, `mmPerPx`, `widthCm`, `depthCm`) or null |
+| `matDebug` | the auto fit on `frame.png`: `width`, `height`, `maskPct`, `color` (thresholds used), `reason`, `candidates` (largest first: `status` chosen/rejected/not used, `reason`, `areaPct`, `fill`, `solidity`, `borderShare`, `quad`) |
+| `files` | what each PNG is, or `missing` (camera not running) |
+
+Read it on the laptop with `unzip`, or `python3 -c "import zipfile,json;z=zipfile.ZipFile('f.zip');print(json.loads(z.read('diagnostics.json'))['probe'])"`.
+
 ## Development (WSL)
 
 ```bash

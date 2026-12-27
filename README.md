@@ -83,7 +83,7 @@ dispersion plot and per-club averages.
 
 ```bash
 npm install          # also copies the MediaPipe WASM and OpenCV.js into public/ (scripts/copy-assets.mjs)
-npm run dev          # https://<your LAN IP>:5175/ with a self-signed certificate
+npm run dev          # https://<your LAN IP>:5230/ with a self-signed certificate
 npm test             # unit tests (vitest), production build, headless Chromium tests (Playwright)
 npm run build        # dist/: index.html, manifest, service worker, assets
 ```

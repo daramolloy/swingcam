@@ -15,7 +15,7 @@ import type { MatProfile } from './matProfile.ts';
 const luma = (r: number, g: number, b: number) => 0.299 * r + 0.587 * g + 0.114 * b;
 
 /** Separable box blur of a float image, radius r (clamped at the borders). */
-function boxBlur(src: Float32Array, W: number, H: number, r: number): Float32Array {
+export function boxBlur(src: Float32Array, W: number, H: number, r: number): Float32Array {
   const tmp = new Float32Array(W * H), out = new Float32Array(W * H);
   for (let y = 0; y < H; y++) {
     let acc = 0;

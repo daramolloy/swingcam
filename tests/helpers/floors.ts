@@ -2,7 +2,7 @@
 // light colour (warm tungsten, cool daylight LED), soft and hard shadows across the mat, sensor
 // noise, and camera placements from low (thin, strongly foreshortened mat) to high.
 import { applyH, homographyFrom4, invertH, matRectCm, type Pt } from '../../src/core/homography.ts';
-import { drawMat, fillPoly, makeImage, rng, type Divot, type RGB, type RGBA } from './synth.ts';
+import { drawMat, fillCircle, fillPoly, inDivot, makeImage, rng, type Divot, type RGB, type RGBA } from './synth.ts';
 
 export type Floor = 'plain' | 'wood' | 'carpet' | 'tiles' | 'concrete' | 'greenCarpet';
 export type Light = 'neutral' | 'warm' | 'cool' | 'tungsten';
@@ -25,6 +25,12 @@ export type Scene = {
   /** mat colours (default: the green-and-white brush mat) */
   matColor?: RGB;
   matWhite?: RGB;
+  /** brushed share of the divot pixels and how far they turned white (0..1); default 0.85, 1 */
+  brush?: { fraction: number; strength: number };
+  /** camera shake: the whole mat shifted by this many px */
+  shift?: Pt;
+  /** small white specks (lint, tee bits, ball marks) scattered on the mat */
+  specks?: number;
   /** false = bare floor, no mat */
   mat?: boolean;
 };
@@ -86,7 +92,8 @@ export function renderScene(s: Scene): { img: RGBA; corners: Pt[] } {
   const { width: W, height: H } = s;
   const img = makeImage(W, H);
   const rand = rng(s.seed ?? 7);
-  const corners = placementCorners(W, H, s.placement);
+  const sh = s.shift ?? { x: 0, y: 0 };
+  const corners = placementCorners(W, H, s.placement).map((p) => ({ x: p.x + sh.x, y: p.y + sh.y }));
   for (let y = 0; y < H; y++)
     for (let x = 0; x < W; x++) {
       const c = floorColor(s.floor, x, y, rand);
@@ -102,15 +109,20 @@ export function renderScene(s: Scene): { img: RGBA; corners: Pt[] } {
     // a custom mat: flat colour fibres, white where brushed
     const Hi = invertH(homographyFrom4(matRectCm(60, 30), corners));
     const mc = s.matColor, wc = s.matWhite ?? [226, 232, 224];
+    const br = s.brush ?? { fraction: 0.85, strength: 1 };
+    const mix: RGB = [mc[0] + (wc[0] - mc[0]) * br.strength, mc[1] + (wc[1] - mc[1]) * br.strength, mc[2] + (wc[2] - mc[2]) * br.strength];
     fillPoly(img, corners, (x, y) => {
       const m = applyH(Hi, { x: x + 0.5, y: y + 0.5 });
       const n = (rand() - 0.5) * 18;
-      const d = s.divot;
-      const brushed = d && Math.abs((m.x - d.cx) * Math.cos((d.angleDeg * Math.PI) / 180) + (m.y - d.cy) * Math.sin((d.angleDeg * Math.PI) / 180)) <= d.length / 2 && Math.abs(-(m.x - d.cx) * Math.sin((d.angleDeg * Math.PI) / 180) + (m.y - d.cy) * Math.cos((d.angleDeg * Math.PI) / 180)) <= d.width / 2;
-      const c = brushed && rand() < 0.85 ? wc : mc;
+      const c = s.divot && inDivot(s.divot, m.x, m.y) && rand() < br.fraction ? mix : mc;
       return [clamp(c[0] + n), clamp(c[1] + n), clamp(c[2] + n)];
     });
   } else drawMat(img, { width: W, height: H, corners, matCm: { w: 60, d: 30 }, divot: s.divot, seed: s.seed }, rand);
+  if (s.specks && s.mat !== false) {
+    const Hm = homographyFrom4(matRectCm(60, 30), corners);
+    const sr = rng((s.seed ?? 7) * 31 + 1);
+    for (let k = 0; k < s.specks; k++) fillCircle(img, applyH(Hm, { x: 2 + sr() * 56, y: 2 + sr() * 26 }), 1 + sr() * 1.5, [235, 235, 230]);
+  }
   applyLight(img, s, corners, rand);
   return { img, corners };
 }

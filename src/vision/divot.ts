@@ -3,6 +3,13 @@
 // (G / (R + G + B) - 1/3, which ignores exposure changes) is diffed, and the largest blob of
 // "was green, is now white" is the brushed divot. minAreaRect gives its size and axis.
 //
+// Robustness (v2): the after map is first registered to the before map (integer shift of up to
+// SHIFT_PX top-down px, camera shake), a margin along the mat edges is ignored, and detection runs
+// on the brush density (the green drop box-blurred over about 0.9 cm), so sparse or half-turned
+// fibres still add up. The threshold adapts to the noise (median + 8 robust sigma of the density
+// over the mat), and the blob is cut at half of its own plateau density, which keeps its length
+// and width right whatever share of the fibres was brushed.
+//
 // Mat coordinates (cm): u along the mat's long side (image left to right), v from the far edge
 // (golfer's side) towards the camera. side = +1 for a right-hander (target = +u), -1 for a
 // left-hander. Angles are positive towards +v (away from the golfer): an in-to-out path, an
@@ -11,6 +18,7 @@ import type { Pt } from '../core/homography.ts';
 import { withScope, type CV } from './cv.ts';
 import type { ImageLike, MatFit } from './matFit.ts';
 import type { MatProfile } from './matProfile.ts';
+import { boxBlur } from './illumination.ts';
 
 export const TOPDOWN_PX_PER_CM = 8;
 
@@ -60,14 +68,71 @@ function excessGreen(img: ImageLike): Float32Array {
 
 const DEG = 180 / Math.PI;
 
+/** Largest camera shake searched when registering the after frame, top-down px (0.375 cm). */
+export const SHIFT_PX = 3;
+/** Ignored band along the mat edges, cm (edge pixels flip between mat and floor on any shake). */
+export const EDGE_MARGIN_CM = 0.6;
+/** Smallest density threshold (excess-green drop averaged over the blur window). */
+export const MIN_DENSITY = 0.02;
+/** Smallest divot, cm2 (lint, tee bits and ball marks are smaller). */
+export const MIN_AREA_CM2 = 4;
+
+/** Integer shift (dx, dy) of `a` that best matches `b` (sum of absolute differences). */
+export function registerShift(b: Float32Array, a: Float32Array, W: number, H: number, R = SHIFT_PX): { dx: number; dy: number } {
+  let best = { dx: 0, dy: 0 }, bestSad = Infinity, zeroSad = Infinity;
+  for (let dy = -R; dy <= R; dy++)
+    for (let dx = -R; dx <= R; dx++) {
+      let sad = 0;
+      for (let y = R; y < H - R; y++) {
+        const rb = y * W, ra = (y + dy) * W + dx;
+        for (let x = R; x < W - R; x++) sad += Math.abs(b[rb + x] - a[ra + x]);
+      }
+      if (dx === 0 && dy === 0) zeroSad = sad;
+      if (sad < bestSad) { bestSad = sad; best = { dx, dy }; }
+    }
+  // keep still frames still: only move for a clear improvement
+  return bestSad < 0.97 * zeroSad ? best : { dx: 0, dy: 0 };
+}
+
+/** 255 where the mat was brushed (see the header). */
+export function brushMask(eb: Float32Array, eaRaw: Float32Array, W: number, H: number, profile: MatProfile, ppc = TOPDOWN_PX_PER_CM): Uint8Array {
+  const { dx, dy } = registerShift(eb, eaRaw, W, H);
+  const m = Math.round(EDGE_MARGIN_CM * ppc);
+  const drop = new Float32Array(W * H);
+  for (let y = m; y < H - m; y++)
+    for (let x = m; x < W - m; x++) {
+      const i = y * W + x;
+      const xa = x + dx, ya = y + dy;
+      if (xa < 0 || ya < 0 || xa >= W || ya >= H) continue;
+      if (eb[i] > profile.minExcessGreen) drop[i] = Math.max(0, eb[i] - eaRaw[ya * W + xa]);
+    }
+  const D = boxBlur(drop, W, H, Math.max(1, Math.round(0.45 * ppc)));
+  // noise level of the density over the mat interior
+  const vals: number[] = [];
+  for (let y = m; y < H - m; y += 3) for (let x = m; x < W - m; x += 3) vals.push(D[y * W + x]);
+  vals.sort((p, q) => p - q);
+  const med = vals[vals.length >> 1] ?? 0;
+  const mad = (vals.map((v) => Math.abs(v - med)).sort((p, q) => p - q)[vals.length >> 1] ?? 0) * 1.4826;
+  const T = Math.max(MIN_DENSITY, med + 8 * mad);
+  // plateau of the strongest brushed region: cut at half of it
+  const hot: number[] = [];
+  for (let i = 0; i < D.length; i++) if (D[i] > T) hot.push(D[i]);
+  const mask = new Uint8Array(W * H);
+  if (!hot.length) return mask;
+  hot.sort((p, q) => p - q);
+  const plateau = hot[Math.floor(0.9 * (hot.length - 1))];
+  const cut = Math.max(T, 0.5 * plateau);
+  for (let i = 0; i < D.length; i++) if (D[i] > cut) mask[i] = 255;
+  return mask;
+}
+
 export function analyzeDivot(cv: CV, before: ImageLike, after: ImageLike, fit: MatFit, profile: MatProfile, opts: DivotOptions): DivotResult {
   const ppc = TOPDOWN_PX_PER_CM;
   const b = warpTopDown(cv, before, fit, ppc);
   const a = warpTopDown(cv, after, fit, ppc);
   const W = a.width, H = a.height;
   const eb = excessGreen(b), ea = excessGreen(a);
-  const mask = new Uint8Array(W * H);
-  for (let i = 0; i < mask.length; i++) if (eb[i] > profile.minExcessGreen && eb[i] - ea[i] > profile.divotDrop) mask[i] = 255;
+  const mask = brushMask(eb, ea, W, H, profile, ppc);
   const side = opts.handedness === 'right' ? 1 : -1;
 
   return withScope(cv, (s) => {
@@ -87,7 +152,7 @@ export function analyzeDivot(cv: CV, before: ImageLike, after: ImageLike, fit: M
       if (ar > bestArea) { bestArea = ar; best = i; }
     }
     const areaCm2 = bestArea / (ppc * ppc);
-    if (best < 0 || areaCm2 < 2) return { found: false, topdown: a };
+    if (best < 0 || areaCm2 < MIN_AREA_CM2) return { found: false, topdown: a };
     const cnt = s.add(contours.get(best));
     const mo = cv.moments(cnt, false);
     const c = { x: mo.m10 / mo.m00, y: mo.m01 / mo.m00 };

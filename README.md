@@ -1,0 +1,105 @@
+# swingcam
+
+A ball-free golf simulator that runs entirely on an iPad, in Safari, as a PWA. The front camera
+watches you face-on and a green-and-white brush mat records where the club went. From that, swingcam
+times your swing (tempo, sway), reads the brush mark (low point, path, an estimated face angle),
+estimates clubhead speed, and flies a ball through an RK4 physics model onto a 3D range. There is no
+ball, no PC, no cloud, no account. After the first load it works offline.
+
+Everything derived is an **estimate** and is marked `~` in the app. Face angle in particular is
+inferred from the shape of the brush mark, not measured.
+
+## iPad setup
+
+1. Put the iPad on a tripod 2 to 2.5 m (6 to 8 ft) in front of you, at hip height, in landscape,
+   tilted down so the picture shows your head and the whole mat across the bottom of the frame.
+2. Lay the mat flat, long side along the target line. The default mat is 60 × 30 cm; change it in
+   Settings if yours differs. No tape and no tapping: the app finds the green rectangle by itself.
+3. Turn off **Center Stage** (Control Centre → Video Effects): it crops and pans the front camera.
+4. Light the room brightly. Safari runs the camera at 60 fps in good light and drops to 30 fps when
+   auto exposure needs longer frames; swingcam works at either (all timing is in seconds), but 60 fps
+   gives better speed and impact timing. The probe panel (top right) shows the real resolution and fps.
+5. Open the site in Safari, tap **Share → Add to Home Screen**, and start it from the Home Screen
+   icon (full screen, offline). Tap **Start camera** and allow the camera.
+6. Pick a club from the pills at the top. Stand over the ball line (dashed line on the mat, mat centre
+   by default) and hold still for a second: the badge turns **ADDRESS** and you hear a chime. Swing.
+   After the swing the shot panel opens with the flight, the numbers, the divot crop and the slow-mo
+   replay. Brush the mat fibres back to green between shots.
+7. If the mat outline (white) is wrong, tap **Mat** and drag the four corners; they are saved. **Reset
+   to auto** goes back to the automatic fit. The mat is re-fitted at every address, with a warning if it
+   moved more than 3 cm.
+8. Calibrate: after a typical shot with a club, type the carry you know you hit with it ("This carried
+   … yd"); swingcam scales its speed estimate for that club from then on.
+
+Settings: right or left-handed, yards or metres, your height (used for the body scale), mat size,
+ball line, chime. Shot history (numbers only) stays on the iPad in IndexedDB; the History panel shows a
+dispersion plot and per-club averages.
+
+## How it works
+
+- **Camera and pose.** `getUserMedia` front camera (asks for 60 fps), shown mirrored; all processing
+  runs on the unmirrored frame. MediaPipe Tasks Vision pose landmarker (lite model, GPU delegate on the
+  iPad) runs on every frame in a `requestVideoFrameCallback` loop that writes straight to canvases and
+  DOM refs; React only re-renders once per shot. Pose runs in per-frame (IMAGE) mode by default because
+  the tracking mode smooths landmarks and lags ~0.1 s in the slow phases of the swing (`?posemode=video`
+  switches back).
+- **Swing state machine** (`src/core/swingState.ts`): IDLE → ADDRESS (hands still near hip height for
+  1 s) → BACKSWING → DOWNSWING → impact (hands sweep back through the address position) →
+  FOLLOW_THROUGH (0.5 s, so the club clears the mat) → PROCESS. Takeaway and top are extrapolated from
+  threshold crossings (pose jitters at the top). Tempo = backswing time / downswing time.
+- **Replay**: a 2 s ring buffer of preallocated canvases (sized in seconds, so 30 fps still works).
+- **Mat** (`src/vision/matFit.ts`): green chromaticity mask, OpenCV.js morphology, largest contour,
+  convex hull → 4-point polygon, each side refined by a least-squares line, corners from the line
+  intersections (minAreaRect as a fallback). Gives the homography and the scale in px per cm.
+- **Divot** (`src/vision/divot.ts`): before (takeaway) and after (impact + 0.5 s) frames warped to a
+  top-down 8 px/cm view, excess-green drop (green → white brushed fibres), largest blob, minAreaRect.
+  Low point = divot centre vs the ball line; path = divot axis; face (estimate) = path + entry-edge skew.
+  Every `cv.Mat` is created through a `MatScope` and deleted.
+- **Speed** (`src/core/speed.ts`): the dark clubhead is tracked in the replay frames around impact on
+  the mat band; displacement along the target line (mat cm) over time gives clubhead speed. Fallback:
+  peak lead-wrist speed × 4 (typical hand-to-head ratio), scaled by your height. Then × the per-club
+  calibration.
+- **Launch and flight** (`src/core/launch.ts`, `src/core/rk4.ts`): ball speed = club speed × smash
+  (cut for fat/thin), launch from the club table, start line 0.75 face + 0.25 path, spin axis from face
+  minus path (D-plane), then RK4 at dt = 0.01 s with gravity, quadratic drag and Magnus lift with spin
+  decay. With TrackMan tour launch numbers it carries a 7-iron 176 yd (published 172) and a driver
+  273 yd (published 275).
+- **Range**: Three.js flat range with yardage flags and a glowing arc, rendered on demand.
+
+## Development (WSL)
+
+```bash
+npm install          # also copies the MediaPipe WASM and OpenCV.js into public/ (scripts/copy-assets.mjs)
+npm run dev          # https://<your LAN IP>:5175/ with a self-signed certificate
+npm test             # unit tests (vitest), production build, headless Chromium tests (Playwright)
+npm run build        # dist/: index.html, manifest, service worker, assets
+```
+
+The headless tests use only synthetic data: `scripts/make-fake-camera.ts` renders a golfer swinging a
+club over a green mat that turns partly white after impact, writes it as a Y4M for Chromium's fake
+camera and as a lossless WebM (needs `ffmpeg`) that the app steps through frame by frame
+(`?clip=...`) so results do not depend on machine speed. Each frame carries a frame-index barcode so
+the tests can compare what the app measured with the clip's ground truth. Unit tests render synthetic
+mat images and run the real OpenCV.js build in Node.
+
+Opening the dev server from the iPad: see the commands in the project report (Windows firewall, and a
+port proxy if WSL uses NAT networking). Accept the self-signed certificate warning once in Safari.
+
+## Deploy (Cloudflare)
+
+Static files only: `npm run build`, then `npx wrangler deploy` (Workers static assets, `wrangler.jsonc`,
+planned host golf.daramolloy.dev). Every file is same-origin and under Cloudflare's 25 MiB limit; the
+largest is `mediapipe/vision_wasm_internal.wasm` at 13.2 MiB.
+
+## Credits and licences
+
+| Component | Use | Licence |
+| --- | --- | --- |
+| [MediaPipe Tasks Vision](https://github.com/google-ai-edge/mediapipe) (`@mediapipe/tasks-vision`) | pose landmarker runtime (WASM) | Apache-2.0 |
+| MediaPipe Pose Landmarker lite model (`pose_landmarker_lite.task`) | pose model | Apache-2.0 |
+| [OpenCV.js](https://opencv.org/) (`@techstark/opencv-js`, OpenCV 4.x/5.x) | mat fit, warp, divot blob | Apache-2.0 |
+| [Three.js](https://threejs.org/) | 3D range | MIT |
+| React, Vite, Tailwind CSS | UI and build | MIT |
+
+No GPL or AGPL code. Club launch references: TrackMan PGA Tour averages. Body segment ratios:
+Drillis and Contini anthropometric tables. swingcam itself: MIT.

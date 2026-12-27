@@ -26,7 +26,7 @@ export function SettingsView({ s, set, onClose }: { s: Settings; set: (p: Partia
           <span className="text-neutral-400 text-xs">along × across the target line</span>
         </div>
       </Row>
-      <Row label={`Ball line ${s.ballLineCm.toFixed(0)} cm from the left end${s.ballLineCm === s.matWidthCm / 2 ? ' (centre)' : ''}`}>
+      <Row label={`Ball line ${s.ballLineCm.toFixed(0)} cm along the mat${s.ballLineCm === s.matWidthCm / 2 ? ' (centre)' : ''}`}>
         <input type="range" min={0} max={s.matWidthCm} step={0.5} value={s.ballLineCm} onChange={(e) => set({ ballLineCm: Number(e.target.value) })} className="w-full" />
       </Row>
       <Row label="Address chime">

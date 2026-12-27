@@ -1,0 +1,13 @@
+// Cloudflare Workers static assets: the site is the Vite build in ./dist, no Worker code.
+// Planned host: golf.daramolloy.dev. public/_headers is copied to dist/_headers (cache rules).
+// Every asset is same-origin and under 25 MiB (largest: mediapipe/vision_wasm_internal.wasm, 13.2 MiB).
+{
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "swingcam",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist",
+    // a single-page app: unknown paths get index.html
+    "not_found_handling": "single-page-application"
+  }
+}

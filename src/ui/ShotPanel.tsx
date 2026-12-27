@@ -44,8 +44,8 @@ export function ShotPanel({ shot, previous, units, onClose, onCalibrate }: {
             <Num label="Ball speed" value={mph(m.launch.launch.ballSpeedMps)} est />
             <Num label="Launch" value={`${m.launch.launch.vlaDeg.toFixed(1)}°`} est />
             <Num label="Spin" value={`${(m.launch.launch.spinRpm / 1000).toFixed(1)}k`} est />
-            <Num label="Strike" value={m.launch.strike} est />
-            <Num label="Shape" value={m.launch.shape} est />
+            <Num label="Strike" value={cap(m.launch.strike)} est />
+            <Num label="Shape" value={cap(m.launch.shape)} est />
             <Num label="Low point" value={d?.found ? `${signed(d.lowPointCm!)} cm` : '—'} est />
             <Num label="Path / face" value={d?.found ? `${signed(d.pathDeg!)}° / ${signed(d.faceDeg!)}°` : '—'} est />
           </div>
@@ -82,7 +82,9 @@ function Num({ label, value, est }: { label: string; value: string; est?: boolea
         {label}
         {est && <span title="estimate"> ~</span>}
       </span>
-      <span className="font-semibold tabular-nums capitalize">{value}</span>
+      <span className="font-semibold tabular-nums">{value}</span>
     </div>
   );
 }
+
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);

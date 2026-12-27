@@ -6,8 +6,30 @@ times your swing (tempo, sway), reads the brush mark (low point, path, an estima
 estimates clubhead speed, and flies a ball through an RK4 physics model onto a 3D range. There is no
 ball, no PC, no cloud, no account. After the first load it works offline.
 
-Everything derived is an **estimate** and is marked `~` in the app. Face angle in particular is
-inferred from the shape of the brush mark, not measured.
+Every number carries a badge: **MEAS** (measured: read straight from the camera, such as tempo,
+sway and the brush mark), **EST** (estimated: inferred from what the camera saw, such as clubhead
+speed and face angle) or **MODEL** (modelled: the launch and flight model, such as ball speed,
+spin and carry). Each shot also gets a confidence bar; hover or focus it to see what lowered it (no
+brush mark, wrist-only speed, mat not locked, a 30 fps camera). Face angle in particular is inferred
+from the shape of the brush mark, not measured.
+
+## Using the app
+
+- **First run**: a four-step guide. *Place* the phone, tablet or laptop so it sees you face-on,
+  head to feet, with the mat on the ground in view (any height or distance that fits); *Frame*
+  checks that you and your feet are in the picture and shows the camera fps; *Mat* shows the fitted
+  outline: **Lock mat** fixes it, **Adjust corners** lets you drag it; *Swing* waits for a test swing.
+  Settings → **Run the setup guide again** repeats it.
+- **Top bar**: state badge, mat status, then **Stats**, **Drills**, **History**, **Settings**; the
+  club row below scrolls sideways on a phone. Panels open at the side (tablet, laptop, any
+  landscape) or as a bottom sheet (phone portrait); Escape closes them.
+- **Stats**: this session (since the app was opened) or all time: shots, average tempo, longest
+  carry, and per club the average and best carry, spread, low point, club speed and tempo.
+- **Drills**: low-point zone (bottom out 0 to 8 cm ahead of the ball line), tempo 3:1 (± 0.3),
+  shape the shot (5 draws then 5 fades), sway limit (head within 5 cm), carry ladder (50, 75, 100,
+  125, 150 yd, ± 7 yd per rung). Ten shots each; score and best streak go into the drill history.
+- Accessibility: dark theme with AA contrast, a visible keyboard focus ring, labelled dialogs,
+  and no animations when the system asks for reduced motion.
 
 ## iPad setup
 
@@ -83,7 +105,7 @@ dispersion plot and per-club averages.
 
 ```bash
 npm install          # also copies the MediaPipe WASM and OpenCV.js into public/ (scripts/copy-assets.mjs)
-npm run dev          # https://<your LAN IP>:5175/ with a self-signed certificate
+npm run dev          # https://<your LAN IP>:5210/ with a self-signed certificate
 npm test             # unit tests (vitest), production build, headless Chromium tests (Playwright)
 npm run build        # dist/: index.html, manifest, service worker, assets
 ```
@@ -113,6 +135,7 @@ largest is `mediapipe/vision_wasm_internal.wasm` at 13.2 MiB.
 | [OpenCV.js](https://opencv.org/) (`@techstark/opencv-js`, OpenCV 4.x/5.x) | mat fit, warp, divot blob | Apache-2.0 |
 | [Three.js](https://threejs.org/) | 3D range | MIT |
 | React, Vite, Tailwind CSS | UI and build | MIT |
+| [Inter](https://rsms.me/inter/) and [JetBrains Mono](https://www.jetbrains.com/lp/mono/) (variable woff2, `src/assets/fonts`) | UI and number fonts | SIL OFL 1.1 |
 
 No GPL or AGPL code. Club launch references: TrackMan PGA Tour averages. Body segment ratios:
 Drillis and Contini anthropometric tables. swingcam itself: MIT.

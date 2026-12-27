@@ -14,6 +14,13 @@ const VIEWPORTS = [
   { name: 'laptop', width: 1440, height: 900 },
 ];
 
+/** SHOTS=<dir> saves screenshots of each layout (for review; off in normal runs). */
+async function snap(page: Page, name: string) {
+  if (!process.env.SHOTS) return;
+  await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => null))));
+  await page.screenshot({ path: join(process.env.SHOTS, `${name}.png`) });
+}
+
 /** Nothing sticks out of the viewport: no page scroll, and every visible shell part is inside it. */
 async function expectNoOverflow(page: Page, label: string) {
   // measure the settled layout, not a panel halfway through its entry animation
@@ -55,10 +62,12 @@ test.describe('layouts', () => {
       await expect(ob).toContainText(/mat/i);
       await expect(page.getByRole('button', { name: /start camera/i })).toBeVisible();
       await expectNoOverflow(page, `${vp.name} setup`);
+      await snap(page, `setup-${vp.width}x${vp.height}`);
       for (const panel of ['stats', 'drills', 'settings', 'history']) {
         await page.getByTestId(`${panel}-button`).click();
         await expect(page.getByTestId(panel)).toBeVisible();
         await expectNoOverflow(page, `${vp.name} ${panel}`);
+        if (panel === 'drills' || panel === 'stats') await snap(page, `${panel}-empty-${vp.width}x${vp.height}`);
         await page.getByTestId(panel).getByRole('button', { name: /close/i }).click();
         await expect(page.getByTestId(panel)).toBeHidden();
       }
@@ -84,17 +93,20 @@ test('walks the first-run setup on the synthetic clip, then stats, a drill, badg
   // 2. frame check: the golfer is in view
   await expect(ob).toHaveAttribute('data-step', 'frame');
   await expect(ob.getByTestId('check-person')).toHaveAttribute('data-ok', '1', { timeout: 180_000 });
+  await snap(page, 'walk-1-frame-check');
   await ob.getByRole('button', { name: /next/i }).click();
 
   // 3. mat lock (OpenCV loads in the background, then the mat is fitted)
   await expect(ob).toHaveAttribute('data-step', 'mat');
   const lock = ob.getByRole('button', { name: /lock mat/i });
   await expect(lock).toBeEnabled({ timeout: 240_000 });
+  await snap(page, 'walk-2-mat-lock');
   await lock.click();
 
   // 4. test swing: the clip has one swing every 6 s
   await expect(ob).toHaveAttribute('data-step', 'swing');
   await expect(ob).toHaveAttribute('data-step', 'done', { timeout: 600_000 });
+  await snap(page, 'walk-3-done');
   await expect(ob).toBeHidden({ timeout: 15_000 });
   expect(await page.evaluate(() => localStorage.getItem('swingcam.onboarded.v1'))).toBe('1');
 
@@ -103,7 +115,7 @@ test('walks the first-run setup on the synthetic clip, then stats, a drill, badg
   await expect(hud).toContainText('Carry');
   await expect(hud.locator('[data-badge="modelled"]').first()).toBeVisible();
   await expect(hud.locator('[data-badge="measured"]').first()).toBeVisible();
-  const conf = page.getByTestId('confidence');
+  const conf = hud.getByTestId('confidence');
   await expect(conf).toHaveAttribute('role', 'meter');
   const v = Number(await conf.getAttribute('aria-valuenow'));
   expect(v).toBeGreaterThan(0);
@@ -111,7 +123,9 @@ test('walks the first-run setup on the synthetic clip, then stats, a drill, badg
   const shotPanel = page.getByTestId('shot-panel');
   await expect(shotPanel.locator('[data-badge]').first()).toBeVisible();
   await expectNoOverflow(page, 'tablet after the test swing');
+  await snap(page, 'shot-panel-1024x768');
   await shotPanel.getByRole('button', { name: /close/i }).click();
+  await snap(page, 'hud-1024x768');
 
   // session stats
   await page.getByTestId('stats-button').click();
@@ -122,6 +136,7 @@ test('walks the first-run setup on the synthetic clip, then stats, a drill, badg
   for (const vp of [VIEWPORTS[0], VIEWPORTS[1], VIEWPORTS[4]]) {
     await page.setViewportSize({ width: vp.width, height: vp.height });
     await expectNoOverflow(page, `${vp.name} stats with a shot`);
+    await snap(page, `stats-${vp.width}x${vp.height}`);
   }
   await page.setViewportSize({ width: 1024, height: 768 });
   await stats.getByRole('button', { name: /close/i }).click();
@@ -141,6 +156,7 @@ test('walks the first-run setup on the synthetic clip, then stats, a drill, badg
   for (const vp of [VIEWPORTS[0], VIEWPORTS[2], VIEWPORTS[4]]) {
     await page.setViewportSize({ width: vp.width, height: vp.height });
     await expectNoOverflow(page, `${vp.name} drill running`);
+    await snap(page, `drill-hud-${vp.width}x${vp.height}`);
   }
   // ending the drill saves score and streak in the drill history
   await dh.getByRole('button', { name: /end/i }).click();

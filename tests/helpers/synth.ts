@@ -93,7 +93,8 @@ export function line(img: RGBA, a: Pt, b: Pt, width: number, color: RGB) {
 
 // ---------------------------------------------------------------- mat scenes
 
-export type Divot = { cx: number; cy: number; length: number; width: number; angleDeg: number };
+/** Rotated rectangle in mat cm; skewDeg tilts the two end edges (entry/exit) by that angle (parallelogram). */
+export type Divot = { cx: number; cy: number; length: number; width: number; angleDeg: number; skewDeg?: number };
 
 export type MatScene = {
   width: number;
@@ -117,7 +118,8 @@ export function inDivot(d: Divot, u: number, v: number): boolean {
   const du = u - d.cx, dv = v - d.cy;
   const along = du * Math.cos(a) + dv * Math.sin(a);
   const across = -du * Math.sin(a) + dv * Math.cos(a);
-  return Math.abs(along) <= d.length / 2 && Math.abs(across) <= d.width / 2;
+  const sheared = along + across * Math.tan(((d.skewDeg ?? 0) * Math.PI) / 180);
+  return Math.abs(sheared) <= d.length / 2 && Math.abs(across) <= d.width / 2;
 }
 
 /** Draw the floor and the mat (green brushed fibres; white where the divot brushed them). */

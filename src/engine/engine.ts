@@ -53,8 +53,12 @@ export class Engine {
 
   async start() {
     const q = new URLSearchParams(location.search).get('delegate');
-    this.pose = await createPose(q?.toLowerCase() === 'cpu' ? 'CPU' : 'GPU');
-    this.debug.pose.delegate = this.pose.delegate;
+    // IMAGE mode (default): a fresh detection every frame, no temporal smoothing. VIDEO mode tracks
+    // and smooths, which is cheaper but lags ~0.1 s in the slow phases (takeaway, top) and not at
+    // impact, so it shortens the measured downswing. ?posemode=video switches.
+    const mode = new URLSearchParams(location.search).get('posemode')?.toUpperCase() === 'VIDEO' ? 'VIDEO' : 'IMAGE';
+    this.pose = await createPose(q?.toLowerCase() === 'cpu' ? 'CPU' : 'GPU', mode);
+    this.debug.pose.delegate = this.pose.delegate + ' ' + mode;
     if (new URLSearchParams(location.search).has('trace')) this.debug.trace = this.trace = [];
     this.running = true;
     this.schedule();

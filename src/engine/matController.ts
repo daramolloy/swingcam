@@ -1,0 +1,86 @@
+// Keeps the current mat fit: auto-fitted at every ADDRESS (warn if it moved more than a few cm),
+// manual corners (dragged on screen, saved) as the fallback. Draws the outline and ball line.
+import { applyH, type Pt } from '../core/homography.ts';
+import { loadCv, type CV } from '../vision/cv.ts';
+import { analyzeDivot, type DivotResult } from '../vision/divot.ts';
+import { fitFromCorners, fitMat, matShiftCm, type ImageLike, type MatFit } from '../vision/matFit.ts';
+import { DEFAULT_MAT, withSize, type MatProfile } from '../vision/matProfile.ts';
+
+export const MOVE_WARN_CM = 3;
+
+export type MatStatus = { fit: MatFit | null; source: 'auto' | 'manual' | 'none'; warning: string; fitMs: number };
+
+export class MatController {
+  cv: CV | null = null;
+  status: MatStatus = { fit: null, source: 'none', warning: '', fitMs: 0 };
+  profile: MatProfile = DEFAULT_MAT;
+  manual: { w: number; h: number; corners: Pt[] } | null = null;
+  ballLineCm = 30;
+  onChange: ((s: MatStatus) => void) | null = null;
+
+  async init() {
+    this.cv ??= await loadCv();
+  }
+
+  configure(widthCm: number, depthCm: number, ballLineCm: number, manual: MatController['manual']) {
+    this.profile = withSize(DEFAULT_MAT, widthCm, depthCm);
+    this.ballLineCm = ballLineCm;
+    this.manual = manual;
+    if (this.status.fit) this.status = { ...this.status, fit: fitFromCorners(this.status.fit.corners, widthCm, depthCm, this.status.fit.method) };
+    if (manual) this.useManual(manual);
+    this.onChange?.(this.status);
+  }
+
+  private useManual(m: NonNullable<MatController['manual']>, warning = '') {
+    this.status = { fit: fitFromCorners(m.corners, this.profile.widthCm, this.profile.depthCm, 'manual'), source: 'manual', warning, fitMs: this.status.fitMs };
+  }
+
+  /** Re-fit from a full-resolution frame (at ADDRESS, or on request). */
+  refit(img: ImageLike): MatStatus {
+    if (!this.cv) return this.status;
+    const t0 = performance.now();
+    const auto = fitMat(this.cv, img, this.profile);
+    const ms = performance.now() - t0;
+    const prev = this.status.fit;
+    if (this.manual && this.manual.w === img.width && this.manual.h === img.height) {
+      const man = fitFromCorners(this.manual.corners, this.profile.widthCm, this.profile.depthCm, 'manual');
+      const off = auto ? matShiftCm(man, auto) : 0;
+      this.useManual(this.manual, auto && off > MOVE_WARN_CM ? `Auto fit is ${off.toFixed(0)} cm from your corners: drag them again or reset to auto.` : '');
+      this.status.fitMs = ms;
+    } else if (auto) {
+      const moved = prev ? matShiftCm(prev, auto) : 0;
+      this.status = { fit: auto, source: 'auto', warning: prev && moved > MOVE_WARN_CM ? `Mat moved ${moved.toFixed(0)} cm since the last shot: re-fitted.` : '', fitMs: ms };
+    } else {
+      this.status = { fit: prev, source: prev ? this.status.source : 'none', warning: 'Mat not found: check the light or drag the corners (Mat button).', fitMs: ms };
+    }
+    this.onChange?.(this.status);
+    return this.status;
+  }
+
+  divot(before: ImageLike, after: ImageLike, handedness: 'right' | 'left', wristCueDeg = 0): DivotResult | null {
+    const fit = this.status.fit;
+    if (!this.cv || !fit) return null;
+    return analyzeDivot(this.cv, before, after, fit, this.profile, { ballLineCm: this.ballLineCm, handedness, wristCueDeg });
+  }
+
+  /** Mat outline and ball line on the (unmirrored) overlay. */
+  draw(ctx: CanvasRenderingContext2D) {
+    const fit = this.status.fit;
+    if (!fit) return;
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = this.status.warning ? '#fbbf24' : 'rgba(255,255,255,0.7)';
+    ctx.beginPath();
+    fit.corners.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+    ctx.closePath();
+    ctx.stroke();
+    const a = applyH(fit.matToImage, { x: this.ballLineCm, y: 0 });
+    const b = applyH(fit.matToImage, { x: this.ballLineCm, y: fit.depthCm });
+    ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+    ctx.setLineDash([6, 6]);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+}

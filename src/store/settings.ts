@@ -1,0 +1,53 @@
+// User settings, kept in localStorage.
+import type { Pt } from '../core/homography.ts';
+
+export type ClubId = 'PW' | '9i' | '8i' | '7i' | '6i' | '5i' | 'HY' | '3W' | 'DR';
+
+export type Settings = {
+  handedness: 'right' | 'left';
+  units: 'yards' | 'metres';
+  heightCm: number;
+  matWidthCm: number;
+  matDepthCm: number;
+  /** ball position along the mat, cm from the trail-side end for a right-hander (image left) */
+  ballLineCm: number;
+  club: ClubId;
+  chime: boolean;
+  /** manual mat corners (image px, TL TR BR BL) for a camera resolution; null = auto fit */
+  manualCorners: { w: number; h: number; corners: Pt[] } | null;
+  /** per-club carry calibration: multiplier on the clubhead speed estimate */
+  calibration: Partial<Record<ClubId, number>>;
+};
+
+export const DEFAULTS: Settings = {
+  handedness: 'right',
+  units: 'yards',
+  heightCm: 175,
+  matWidthCm: 60,
+  matDepthCm: 30,
+  ballLineCm: 30,
+  club: '7i',
+  chime: true,
+  manualCorners: null,
+  calibration: {},
+};
+
+const KEY = 'swingcam.settings.v1';
+
+export function loadSettings(): Settings {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (!raw) return { ...DEFAULTS };
+    return { ...DEFAULTS, ...JSON.parse(raw) };
+  } catch {
+    return { ...DEFAULTS };
+  }
+}
+
+export function saveSettings(s: Settings) {
+  try {
+    localStorage.setItem(KEY, JSON.stringify(s));
+  } catch {
+    /* private mode: settings last for the session */
+  }
+}

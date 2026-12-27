@@ -1,5 +1,7 @@
 // Headless Chromium with the synthetic fake camera (see scripts/make-fake-camera.ts).
 import { expect, test, type Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 type Debug = {
   camera: { width: number; height: number; fps: number; frames: number };
@@ -49,7 +51,7 @@ function clipTime(trace: { i: number; t: number }[], t: number, fps: number) {
 }
 
 test('detects the swing in the synthetic clip with real pose, shows tempo and the slow-mo replay', async ({ page }) => {
-  const errors = await start(page, '?delegate=cpu&trace=1');
+  const errors = await start(page, '?delegate=cpu&trace=1' + (process.env.POSEMODE ? '&posemode=' + process.env.POSEMODE : ''));
   // the clip loops every 6 s with one swing (true tempo 3.0:1)
   await expect.poll(async () => ((await dbg(page)) as unknown as { shots?: unknown[] }).shots?.length ?? 0, { timeout: 40_000 }).toBeGreaterThan(0);
   const d = (await dbg(page)) as unknown as {
@@ -65,13 +67,34 @@ test('detects the swing in the synthetic clip with real pose, shows tempo and th
     `shot 1 at ${d.camera.fps.toFixed(1)} fps: tempo ${s.tempo.toFixed(2)} (true 3.00), backswing ${s.backswingS.toFixed(3)} s (0.900), downswing ${s.downswingS.toFixed(3)} s (0.300); ` +
       `timing error vs clip truth: ${err('takeaway', 2.2)}, ${err('top', 3.1)}, ${err('impact', 3.4)}`,
   );
-  // Headless Chromium runs CPU pose at 18-30 fps with dropped frames, and pose lags a little in
-  // the fast downswing, so this is a loose bound; the unit tests check the timing logic tightly.
-  expect(s.tempo).toBeGreaterThan(2.2);
-  expect(s.tempo).toBeLessThan(4.4);
+  // Headless Chromium runs CPU pose at 15-30 fps with dropped frames: a loose bound here
+  // (measured 3.03-3.36 with per-frame pose); the unit tests check the timing logic tightly.
+  expect(s.tempo).toBeGreaterThan(2.4);
+  expect(s.tempo).toBeLessThan(3.8);
   // events carry the capture-to-pose latency (about 80 ms here); impact must be within 0.12 s
   expect(Math.abs(ct('impact') - 3.4)).toBeLessThan(0.12);
   await expect(page.getByTestId('metrics')).toContainText('Tempo');
   await expect(page.getByTestId('replay')).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('fits the mat with OpenCV.js in the browser and finds the divot of the synthetic swing', async ({ page }) => {
+  const truth = JSON.parse(readFileSync(join(import.meta.dirname, '../../.cache/fakecam.truth.json'), 'utf8'));
+  const errors = await start(page);
+  await expect.poll(async () => ((await dbg(page)) as unknown as { mat?: unknown }).mat ?? null, { timeout: 30_000 }).not.toBeNull();
+  const m = ((await dbg(page)) as unknown as { mat: { corners: { x: number; y: number }[]; pxPerCm: number; fitMs: number } }).mat;
+  const cornerErr = Math.max(...m.corners.map((p, i) => Math.hypot(p.x - truth.matCorners[i].x, p.y - truth.matCorners[i].y)));
+  await expect.poll(async () => ((await dbg(page)) as unknown as { shots?: unknown[] }).shots?.length ?? 0, { timeout: 40_000 }).toBeGreaterThan(0);
+  const shot = ((await dbg(page)) as unknown as { shots: { divot: { found: boolean; centroidCm: { x: number; y: number }; pathDeg: number; lowPointCm: number; faceDeg: number } | null }[] }).shots[0];
+  const d = shot.divot!;
+  console.log(
+    `mat: max corner error ${cornerErr.toFixed(2)} px at ${m.pxPerCm.toFixed(1)} px/cm (fit ${m.fitMs.toFixed(0)} ms); ` +
+      `divot: found ${d.found}, centroid (${d.centroidCm?.x.toFixed(1)}, ${d.centroidCm?.y.toFixed(1)}) cm (true ${truth.divot.cx}, ${truth.divot.cy}), path ${d.pathDeg?.toFixed(1)} deg (true ${truth.divot.angleDeg}), low point ${d.lowPointCm?.toFixed(1)} cm`,
+  );
+  expect(cornerErr).toBeLessThan(3);
+  expect(d.found).toBe(true);
+  expect(Math.hypot(d.centroidCm.x - truth.divot.cx, d.centroidCm.y - truth.divot.cy)).toBeLessThan(1.5);
+  expect(Math.abs(d.pathDeg - truth.divot.angleDeg)).toBeLessThan(3);
+  await expect(page.getByTestId('divot')).toBeVisible();
   expect(errors).toEqual([]);
 });

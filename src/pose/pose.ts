@@ -15,7 +15,7 @@ export type PoseRunner = {
 export const assetUrl = (p: string) => new URL(p, document.baseURI).href;
 
 /** delegate: GPU by default (WebGL on the iPad); ?delegate=cpu forces the CPU (XNNPACK) path. */
-export async function createPose(prefer: 'GPU' | 'CPU' = 'GPU'): Promise<PoseRunner> {
+export async function createPose(prefer: 'GPU' | 'CPU' = 'GPU', mode: 'VIDEO' | 'IMAGE' = 'VIDEO'): Promise<PoseRunner> {
   const fileset = {
     wasmLoaderPath: assetUrl('mediapipe/vision_wasm_internal.js'),
     wasmBinaryPath: assetUrl('mediapipe/vision_wasm_internal.wasm'),
@@ -23,7 +23,7 @@ export async function createPose(prefer: 'GPU' | 'CPU' = 'GPU'): Promise<PoseRun
   const make = (delegate: 'GPU' | 'CPU') =>
     PoseLandmarker.createFromOptions(fileset, {
       baseOptions: { modelAssetPath: assetUrl('models/pose_landmarker_lite.task'), delegate },
-      runningMode: 'VIDEO',
+      runningMode: mode,
       numPoses: 1,
       minPoseDetectionConfidence: 0.4,
       minPosePresenceConfidence: 0.4,
@@ -45,7 +45,7 @@ export async function createPose(prefer: 'GPU' | 'CPU' = 'GPU'): Promise<PoseRun
       const ts = Math.max(timestampMs, lastTs + 0.001);
       lastTs = ts;
       const t0 = performance.now();
-      const r = lm.detectForVideo(source, ts);
+      const r = mode === 'VIDEO' ? lm.detectForVideo(source, ts) : lm.detect(source);
       const ms = performance.now() - t0;
       const first = r.landmarks?.[0];
       return { landmarks: first ? (first.map((l) => ({ x: l.x, y: l.y, z: l.z, visibility: l.visibility ?? 1 })) as Landmark[]) : null, ms };

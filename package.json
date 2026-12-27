@@ -8,13 +8,15 @@
   "scripts": {
     "postinstall": "node scripts/copy-assets.mjs",
     "assets": "node scripts/copy-assets.mjs",
-    "dev": "node scripts/copy-assets.mjs && vite --host 0.0.0.0 --port 5175 --strictPort",
+    "dev": "node scripts/copy-assets.mjs && vite --host 0.0.0.0 --port 5250 --strictPort",
     "build": "node scripts/copy-assets.mjs && tsc --noEmit -p . && vite build",
-    "preview": "vite preview --port 4323 --strictPort",
+    "preview": "vite preview --port 5250 --strictPort",
     "fakecam": "node scripts/make-fake-camera.ts",
     "test:unit": "vitest run",
+    "test:relay": "python3 relay/test_relay.py",
+    "relay": "python3 relay/swingcam_relay.py --app dist",
     "test:e2e": "npm run build && playwright test",
-    "test": "vitest run && npm run build && playwright test"
+    "test": "vitest run && python3 relay/test_relay.py && npm run build && playwright test"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.1",

@@ -1,15 +1,17 @@
 // One shot from its estimates: club speed (clubhead track or wrist fallback, times the per-club
-// calibration) -> launch -> RK4 flight. Pure, so it is unit-tested and replayable.
+// calibration) -> launch -> RK4 flight -> roll-out. Pure, so it is unit-tested and replayable.
 import type { Club } from './clubs.ts';
 import { estimateLaunch, type LaunchEstimate, type StrikeInput } from './launch.ts';
+import { rollOut, type RollOut, type Surface } from './rollout.ts';
 import { simulate, type Flight } from './rk4.ts';
 
 export type SpeedSource = 'clubhead' | 'wrist' | 'default';
-export type ShotModel = { club: Club; speedSource: SpeedSource; rawSpeedMps: number; calibration: number; launch: LaunchEstimate; flight: Flight };
+export type ShotModel = { club: Club; speedSource: SpeedSource; rawSpeedMps: number; calibration: number; launch: LaunchEstimate; flight: Flight; roll: RollOut };
 
-export function modelShot(club: Club, rawSpeedMps: number, speedSource: SpeedSource, calibration: number, divot: StrikeInput, handedness: 'right' | 'left'): ShotModel {
+export function modelShot(club: Club, rawSpeedMps: number, speedSource: SpeedSource, calibration: number, divot: StrikeInput, handedness: 'right' | 'left', surface: Surface = 'normal'): ShotModel {
   const launch = estimateLaunch(club, rawSpeedMps * calibration, divot, handedness);
-  return { club, speedSource, rawSpeedMps, calibration, launch, flight: simulate(launch.launch) };
+  const flight = simulate(launch.launch);
+  return { club, speedSource, rawSpeedMps, calibration, launch, flight, roll: rollOut(flight, launch.launch, surface) };
 }
 
 /** Calibration multiplier on the speed estimate that makes this shot carry `carryM`. */

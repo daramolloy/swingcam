@@ -3,8 +3,10 @@
 import { applyH, type Pt } from '../core/homography.ts';
 import { loadCv, type CV } from '../vision/cv.ts';
 import { analyzeDivot, type DivotResult } from '../vision/divot.ts';
-import { fitFromCorners, fitMat, matShiftCm, type ImageLike, type MatFit } from '../vision/matFit.ts';
+import { fitFromCorners, matShiftCm, type ImageLike, type MatFit } from '../vision/matFit.ts';
 import { DEFAULT_MAT, withSize, type MatProfile } from '../vision/matProfile.ts';
+import { canonicalize, learnMatColors, type CustomMat } from '../vision/customMat.ts';
+import { fitMatRobust } from '../vision/illumination.ts';
 
 export const MOVE_WARN_CM = 3;
 
@@ -17,6 +19,20 @@ export class MatController {
   manual: { w: number; h: number; corners: Pt[] } | null = null;
   ballLineCm = 30;
   onChange: ((s: MatStatus) => void) | null = null;
+  /** custom mat colour learned from a tap; null = the default green-and-white mat */
+  customMat: CustomMat | null = null;
+
+  /** frame as the default mat would look (identity for the default mat) */
+  private prep = (img: ImageLike): ImageLike => (this.customMat ? canonicalize(img, this.customMat) : img);
+
+  /** Learn a custom mat colour from a tap (image px) and re-fit. Returns false if the tap was unusable. */
+  learnFromTap(img: ImageLike, x: number, y: number): boolean {
+    const m = learnMatColors(img, x, y);
+    if (!m) return false;
+    this.customMat = m;
+    this.refit(img);
+    return true;
+  }
 
   async init() {
     this.cv ??= await loadCv();
@@ -39,7 +55,8 @@ export class MatController {
   refit(img: ImageLike): MatStatus {
     if (!this.cv) return this.status;
     const t0 = performance.now();
-    const auto = fitMat(this.cv, img, this.profile);
+    // raw, illumination-flattened and white-balanced variants; the cleanest fit wins
+    const auto = fitMatRobust(this.cv, img, this.profile, { prep: this.prep }).fit;
     const ms = performance.now() - t0;
     const prev = this.status.fit;
     if (this.manual && this.manual.w === img.width && this.manual.h === img.height) {
@@ -60,7 +77,7 @@ export class MatController {
   divot(before: ImageLike, after: ImageLike, handedness: 'right' | 'left', wristCueDeg = 0): DivotResult | null {
     const fit = this.status.fit;
     if (!this.cv || !fit) return null;
-    return analyzeDivot(this.cv, before, after, fit, this.profile, { ballLineCm: this.ballLineCm, handedness, wristCueDeg });
+    return analyzeDivot(this.cv, this.prep(before), this.prep(after), fit, this.profile, { ballLineCm: this.ballLineCm, handedness, wristCueDeg });
   }
 
   /** Mat outline and ball line on the (unmirrored) overlay. */

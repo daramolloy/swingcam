@@ -76,13 +76,15 @@ export function matRectCm(widthCm: number, depthCm: number): Pt[] {
 export function orderCorners(pts: Pt[]): Pt[] {
   const c = pts.reduce((a, p) => ({ x: a.x + p.x / pts.length, y: a.y + p.y / pts.length }), { x: 0, y: 0 });
   const byAngle = [...pts].sort((p, q) => Math.atan2(p.y - c.y, p.x - c.x) - Math.atan2(q.y - c.y, q.x - c.x));
-  // atan2 order from -pi: TL (up-left) comes first in y-down coordinates
+  // atan2 order from -pi runs clockwise on screen (y down): TL, TR, BR, BL from some start.
+  // TL starts the top edge: the pair of neighbours with the smallest y (x + y alone picks the
+  // wrong corner when a low camera squashes the mat into a thin wide band)
   let start = 0;
   let best = Infinity;
-  byAngle.forEach((p, i) => {
-    const s = p.x + p.y;
-    if (s < best) { best = s; start = i; }
-  });
+  for (let i = 0; i < 4; i++) {
+    const s = byAngle[i].y + byAngle[(i + 1) % 4].y;
+    if (s < best - 1e-9) { best = s; start = i; }
+  }
   return [0, 1, 2, 3].map((k) => byAngle[(start + k) % 4]);
 }
 

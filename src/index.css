@@ -1,4 +1,128 @@
 @import "tailwindcss";
 
-html, body, #root { height: 100%; margin: 0; background: #000; }
-body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-user-select: none; touch-action: manipulation; }
+/* swingcam v2 design system: launch-monitor dark (deep navy, big tabular numbers, glowing teal
+   trace) with the fonts and accent of daramolloy.dev (Inter, JetBrains Mono, teal #5eead4).
+   Fonts: self-hosted variable woff2 (SIL OFL 1.1, see assets/fonts/OFL-*.txt). */
+@font-face {
+  font-family: "Inter Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("./assets/fonts/inter-latin-wght-normal.woff2") format("woff2-variations");
+}
+@font-face {
+  font-family: "JetBrains Mono Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 800;
+  src: url("./assets/fonts/jetbrains-mono-latin-wght-normal.woff2") format("woff2-variations");
+}
+
+@theme {
+  --font-sans: "Inter Variable", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --color-bg: #0a1020;
+  --color-elev: #0f172a;
+  --color-sunk: #070c18;
+  --color-ink: #e6edf7;
+  --color-ink-2: #b4c0d3;
+  --color-ink-3: #8a97ab;
+  --color-line: #1e293b;
+  --color-accent: #5eead4;
+  --color-accent-vivid: #2dd4bf;
+  --color-accent-soft: #134e4a;
+  --color-amber: #fbbf24;
+  --color-danger: #fb7185;
+  --ease-out-soft: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+:root {
+  /* the daramolloy.dev dark-theme names, for code and tests */
+  --bg: #0a1020;
+  --bg-elev: #0f172a;
+  --ink: #e6edf7;
+  --ink-2: #b4c0d3;
+  --ink-3: #8a97ab;
+  --line: #1e293b;
+  --accent: #5eead4;
+  --accent-vivid: #2dd4bf;
+  --accent-soft: #134e4a;
+  --focus: #5eead4;
+  --glow: 0 0 6px rgb(94 234 212 / 0.55), 0 0 22px rgb(45 212 191 / 0.35);
+  color-scheme: dark;
+}
+
+html, body, #root { height: 100%; margin: 0; background: var(--bg); }
+body {
+  font-family: var(--font-sans);
+  color: var(--ink);
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: manipulation;
+  -webkit-font-smoothing: antialiased;
+}
+input, select, textarea { -webkit-user-select: text; user-select: text; }
+
+/* keyboard focus: always visible, never on mouse clicks */
+:where(button, a, input, select, [tabindex]):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+@layer components {
+  .panel {
+    background: color-mix(in srgb, var(--bg-elev) 95%, transparent);
+    border: 1px solid var(--line);
+    border-radius: 1.25rem;
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 12px 40px rgb(0 0 0 / 0.45);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+  }
+  .glass {
+    background: color-mix(in srgb, var(--bg) 74%, transparent);
+    border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+  }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 0.375rem;
+    min-height: 2.5rem; padding: 0 0.9rem; border-radius: 0.75rem;
+    background: rgb(255 255 255 / 0.07); color: var(--ink); font-weight: 600; font-size: 0.875rem;
+    white-space: nowrap;
+    transition: background-color 150ms, color 150ms, transform 150ms;
+  }
+  .btn:hover { background: rgb(255 255 255 / 0.12); }
+  .btn:active { transform: scale(0.97); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
+  .btn-primary { background: var(--accent); color: #042f2e; box-shadow: var(--glow); }
+  .btn-primary:hover { background: var(--accent-vivid); }
+  .btn-icon { min-width: 2.5rem; padding: 0 0.6rem; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 0.35rem; min-height: 2.25rem; padding: 0 0.8rem;
+    border-radius: 999px; background: rgb(255 255 255 / 0.08); color: var(--ink); font-size: 0.8125rem; font-weight: 600; white-space: nowrap;
+    transition: background-color 150ms, color 150ms;
+  }
+  .chip[aria-pressed="true"] { background: var(--accent); color: #042f2e; }
+  .label { font-size: 0.6875rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); font-weight: 600; }
+  .bignum { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-weight: 700; letter-spacing: -0.03em; line-height: 1; }
+  .glow-text { color: var(--accent); text-shadow: 0 0 18px rgb(45 212 191 / 0.45); }
+  .enter { animation: enter 260ms var(--ease-out-soft) both; }
+  .sheet { animation: sheet 300ms var(--ease-out-soft) both; }
+  .pop { animation: pop 420ms var(--ease-out-soft) both; }
+}
+
+@keyframes enter { from { opacity: 0; transform: translateY(8px) scale(0.99); } }
+@keyframes sheet { from { opacity: 0; transform: translateY(24px); } }
+@keyframes pop { 0% { opacity: 0; transform: scale(0.92); } 60% { opacity: 1; transform: scale(1.03); } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+.scroll-thin { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.no-scrollbar { scrollbar-width: none; }
+.no-scrollbar::-webkit-scrollbar { display: none; }

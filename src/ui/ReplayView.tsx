@@ -69,10 +69,10 @@ export function ReplayView({ replay, onClose }: { replay: Replay; onClose: () =>
   }, [replay]);
 
   return (
-    <div data-testid="replay" className="flex flex-col gap-2 p-3 bg-neutral-900/95 rounded-2xl">
+    <div data-testid="replay" className="flex flex-col gap-2 p-3 rounded-2xl bg-sunk/60 border border-line">
       <div className="flex items-center justify-between text-sm">
         <span className="font-semibold">Slow-mo replay</span>
-        <span ref={labelRef} className="font-mono text-xs text-neutral-300" />
+        <span ref={labelRef} className="font-mono text-xs text-ink-2" />
         <button className="px-2 py-0.5 rounded bg-white/10" onClick={onClose}>✕</button>
       </div>
       <canvas ref={canvasRef} className="w-full rounded-lg bg-black" style={{ transform: 'scaleX(-1)' }} />

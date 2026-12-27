@@ -14,7 +14,7 @@ export default defineConfig({
   workers: 1,
   reporter: [['list']],
   use: {
-    baseURL: 'http://127.0.0.1:4398/',
+    baseURL: 'http://127.0.0.1:5211/',
     browserName: 'chromium',
     headless: true,
     viewport: { width: 1280, height: 800 },
@@ -24,8 +24,8 @@ export default defineConfig({
     },
   },
   webServer: {
-    command: 'PREVIEW=1 npx vite preview --port 4398 --strictPort --host 127.0.0.1',
-    url: 'http://127.0.0.1:4398/',
+    command: 'PREVIEW=1 npx vite preview --port 5211 --strictPort --host 127.0.0.1',
+    url: 'http://127.0.0.1:5211/',
     reuseExistingServer: false,
     timeout: 60_000,
   },

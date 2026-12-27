@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { openCamera, stopCamera } from './camera/camera.ts';
 import { CLUBS } from './core/clubs.ts';
+import { newRun, step as drillStep, type DrillId, type DrillRun, type DrillShot } from './core/drills.ts';
 import type { Pt } from './core/homography.ts';
+import { shotConfidence, type Confidence } from './core/quality.ts';
 import type { Flight } from './core/rk4.ts';
 import { solveCalibration } from './core/shot.ts';
 import { Engine } from './engine/engine.ts';
@@ -9,13 +11,23 @@ import { chime, unlockAudio } from './engine/chime.ts';
 import { MatController, type MatStatus } from './engine/matController.ts';
 import { processShot, type Shot } from './engine/shotPipeline.ts';
 import { SwingSession, type ShotCapture } from './engine/session.ts';
+import type { Landmark } from './pose/pose.ts';
+import { saveDrillRun } from './store/drills.ts';
 import { addShot } from './store/history.ts';
 import { loadSettings, saveSettings, type Settings } from './store/settings.ts';
-import { dist, offline, signed } from './ui/format.ts';
 import { MatEditor } from './ui/MatEditor.tsx';
 import { HistoryView } from './ui/HistoryView.tsx';
 import { SettingsView } from './ui/SettingsView.tsx';
 import { ShotPanel } from './ui/ShotPanel.tsx';
+import { DrillHud, DrillsView } from './ui/v2/DrillsView.tsx';
+import { isOnboarded, Onboarding, setOnboarded, type FrameCheck } from './ui/v2/Onboarding.tsx';
+import { ShotHud } from './ui/v2/ShotHud.tsx';
+import { StatsView } from './ui/v2/StatsView.tsx';
+
+/** Shots from this app start on count as the session. */
+const SESSION_START = Date.now();
+
+type Side = 'shot' | 'history' | 'settings' | 'stats' | 'drills' | null;
 
 export default function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -27,18 +39,27 @@ export default function App() {
   const matRef = useRef<MatController>(new MatController());
   const streamRef = useRef<MediaStream | null>(null);
   const shotsRef = useRef(0);
+  // written by the frame loop, read by the setup guide on a timer (no per-frame React)
+  const frameCheckRef = useRef<FrameCheck>({ person: false, fullBody: false, fps: 0 });
   const [settings, setSettingsState] = useState<Settings>(loadSettings);
   const settingsRef = useRef(settings);
   const [status, setStatus] = useState<'off' | 'starting' | 'live' | 'error'>('off');
   const [error, setError] = useState('');
   const [shot, setShot] = useState<Shot | null>(null);
+  const [confidence, setConfidence] = useState<Confidence | null>(null);
   const [history, setHistory] = useState<Flight[]>([]);
   const [showShot, setShowShot] = useState(false);
   const [matStatus, setMatStatus] = useState<MatStatus | null>(null);
   const [editMat, setEditMat] = useState(false);
   const [videoSize, setVideoSize] = useState({ w: 0, h: 0 });
-  const [side, setSide] = useState<'shot' | 'history' | 'settings' | null>(null);
+  const [side, setSide] = useState<Side>(null);
   const [saved, setSaved] = useState(0);
+  const [shotCount, setShotCount] = useState(0);
+  const [guide, setGuide] = useState<'guided' | 'returning' | null>(() => (isOnboarded() ? 'returning' : 'guided'));
+  const [guideKey, setGuideKey] = useState(0);
+  const [drill, setDrill] = useState<DrillRun | null>(null);
+  const drillRef = useRef<{ run: DrillRun; saved: boolean } | null>(null);
+  const [drillsSaved, setDrillsSaved] = useState(0);
 
   function setSettings(patch: Partial<Settings>) {
     const next = { ...settingsRef.current, ...patch };
@@ -53,20 +74,46 @@ export default function App() {
     // one-shot pipeline, off the frame callback
     setTimeout(() => {
       const s = processShot(++shotsRef.current, c, matRef.current, settingsRef.current);
-      const dbg = engineRef.current!.debug as unknown as { shots: unknown[] };
+      const eng = engineRef.current!;
+      const dbg = eng.debug as unknown as { shots: unknown[] };
       (dbg.shots ??= []).push(debugShot(s));
+      const f = s.model.flight, l = s.model.launch, d = s.divot;
+      const mat = matRef.current.status;
+      const conf = shotConfidence({
+        divotFound: !!d?.found,
+        speedSource: s.model.speedSource,
+        speedSightings: s.speedSightings,
+        matSource: mat.fit && mat.source !== 'none' ? mat.source : null,
+        fps: eng.debug.camera.fps || eng.settingsFps || 0,
+        tempo: s.tempo,
+      });
       setShot((prev) => {
         if (prev) setHistory((h) => [...h, prev.model.flight].slice(-20));
         return s;
       });
+      setConfidence(conf);
+      setShotCount(shotsRef.current);
       setShowShot(true);
-      setSide('shot');
-      const f = s.model.flight, l = s.model.launch, d = s.divot;
+      // a running drill keeps the view on the camera; otherwise open the shot panel
+      if (!drillRef.current) setSide('shot');
+      const ds: DrillShot = { lowPointCm: d?.found ? d.lowPointCm! : null, tempo: s.tempo, shape: l.shape, swayHeadCm: s.swayHeadCm, carryM: f.carryM };
+      const cur = drillRef.current;
+      if (cur && !cur.run.done) {
+        const run = drillStep(cur.run, ds);
+        drillRef.current = { run, saved: cur.saved };
+        if (run.done && !cur.saved) {
+          saveDrillRun(run);
+          drillRef.current.saved = true;
+          setDrillsSaved((n) => n + 1);
+        }
+        setDrill(run);
+      }
       addShot({
         at: s.at, club: s.model.club.id, carryM: f.carryM, offlineM: f.offlineM, apexM: f.apexM, tempo: s.tempo,
         clubSpeedMps: l.clubSpeedMps, ballSpeedMps: l.launch.ballSpeedMps,
         lowPointCm: d?.found ? d.lowPointCm! : null, pathDeg: d?.found ? d.pathDeg! : null, faceDeg: d?.found ? d.faceDeg! : null,
         strike: l.strike, speedSource: s.model.speedSource,
+        shape: l.shape, swayHeadCm: s.swayHeadCm, confidence: conf.score,
       })
         .then(() => setSaved((n) => n + 1))
         .catch((e) => console.warn('history', e));
@@ -122,6 +169,13 @@ export default function App() {
       );
       sessionRef.current = session;
       eng.onFrame(() => mat.draw(eng.overlayCtx));
+      // the setup guide's frame check: plain writes to a ref, nothing else
+      eng.onFrame((f) => {
+        const fc = frameCheckRef.current;
+        fc.person = !!f.landmarks;
+        fc.fullBody = !!f.landmarks && fullBody(f.landmarks);
+        fc.fps = eng.debug.camera.fps || eng.settingsFps || 0;
+      });
       // keep looking for the mat while it is not found
       let lastTry = 0;
       eng.onFrame((f) => {
@@ -148,6 +202,41 @@ export default function App() {
     setSettings({ calibration: { ...s.calibration, [shot.model.club.id]: k } });
   }
 
+  function lockMat() {
+    const fit = matRef.current.status.fit;
+    if (fit && videoSize.w) setSettings({ manualCorners: { w: videoSize.w, h: videoSize.h, corners: fit.corners.map((p) => ({ ...p })) } });
+  }
+
+  function startDrill(id: DrillId) {
+    endDrill();
+    const run = newRun(id, Date.now());
+    drillRef.current = { run, saved: false };
+    setDrill(run);
+    setSide(null);
+  }
+
+  function endDrill() {
+    const cur = drillRef.current;
+    if (cur && !cur.saved && cur.run.results.length > 0) {
+      saveDrillRun(cur.run);
+      setDrillsSaved((n) => n + 1);
+    }
+    drillRef.current = null;
+    setDrill(null);
+  }
+
+  const finishGuide = useCallback(() => {
+    setOnboarded(true);
+    setGuide(null);
+  }, []);
+
+  function rerunGuide() {
+    setOnboarded(false);
+    setGuide('guided');
+    setGuideKey((k) => k + 1);
+    setSide(null);
+  }
+
   useEffect(() => {
     // iOS pauses the camera video when the page is hidden; resume when it comes back
     const onVis = () => { if (document.visibilityState === 'visible') engineRef.current?.resume(); };
@@ -161,9 +250,11 @@ export default function App() {
 
   const corners: Pt[] | null = matStatus?.fit?.corners ?? (videoSize.w ? defaultCorners(videoSize.w, videoSize.h) : null);
   const units = settings.units;
+  const toggle = (s: Exclude<Side, null>) => setSide(side === s ? null : s);
+  const showGuide = guide !== null || status !== 'live';
 
   return (
-    <div className="fixed inset-0 bg-black text-white select-none overflow-hidden">
+    <div className="fixed inset-0 bg-black text-ink overflow-hidden">
       {/* mirrored preview: video and overlay flip together; processing uses the unmirrored frame */}
       <div data-testid="preview" className="absolute inset-0" style={{ transform: 'scaleX(-1)' }}>
         {/* rendered (not display:none) and muted + playsInline + autoPlay: iOS WebKit only delivers frames to a playing, rendered inline video */}
@@ -173,101 +264,116 @@ export default function App() {
           <MatEditor w={videoSize.w} h={videoSize.h} corners={corners} onChange={(c) => setSettings({ manualCorners: { w: videoSize.w, h: videoSize.h, corners: c } })} />
         )}
       </div>
+      {/* launch-monitor vignette so the numbers read on any background */}
+      <div aria-hidden="true" className="absolute inset-0 pointer-events-none bg-[radial-gradient(ellipse_at_center,transparent_55%,rgb(10_16_32/0.55))]" />
+      {status !== 'live' && <div aria-hidden="true" className="absolute inset-0 bg-bg bg-[radial-gradient(ellipse_at_50%_-10%,rgb(45_212_191/0.16),transparent_60%)]" />}
 
-      {/* top bar: state badge, mat, clubs */}
-      <div className="absolute top-3 left-3 right-56 portrait:right-3 flex items-center gap-2 flex-wrap">
-        <div ref={badgeRef} data-testid="badge" className="px-3 py-1 rounded-full bg-white/15 backdrop-blur text-sm font-semibold tracking-wide">
-          READY
+      {/* top bar: brand, state badge, mat, navigation; second row: clubs */}
+      <header data-testid="topbar" className="absolute z-20 top-0 inset-x-0 px-2 sm:px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 space-y-2 bg-gradient-to-b from-bg/85 to-transparent">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-1.5 shrink-0" aria-label="swingcam">
+            <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="var(--accent)" strokeWidth="2" /><path d="M4 17c5-1 10-6 15-13" stroke="var(--accent)" strokeWidth="2" fill="none" strokeLinecap="round" style={{ filter: 'drop-shadow(0 0 4px rgb(45 212 191 / .8))' }} /></svg>
+            <span className="hidden sm:inline font-semibold tracking-tight">swingcam</span>
+          </div>
+          <div ref={badgeRef} data-testid="badge" role="status" aria-live="polite" className="px-2.5 h-7 inline-flex items-center rounded-full bg-white/15 backdrop-blur font-mono text-xs font-semibold tracking-wider shrink-0">
+            READY
+          </div>
+          {status === 'live' && (
+            <button data-testid="mat-button" className="chip shrink-0" aria-pressed={editMat} onClick={() => setEditMat(!editMat)}>
+              Mat {matStatus?.source === 'manual' ? '· locked' : matStatus?.fit ? '✓' : '?'}
+            </button>
+          )}
+          <div className="flex-1" />
+          <nav data-testid="nav" aria-label="Main" className="flex items-center gap-1 shrink-0">
+            <NavButton id="stats" label="Stats" active={side === 'stats'} onClick={() => toggle('stats')} icon={<path d="M4 20V10M10 20V4M16 20v-7M22 20H2" />} />
+            <NavButton id="drills" label="Drills" active={side === 'drills'} onClick={() => toggle('drills')} icon={<><circle cx="12" cy="12" r="8" /><circle cx="12" cy="12" r="3" /></>} />
+            <NavButton id="history" label="History" active={side === 'history'} onClick={() => toggle('history')} icon={<><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5M12 7v5l3 2" /></>} />
+            <NavButton id="settings" label="Settings" active={side === 'settings'} onClick={() => toggle('settings')} icon={<><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></>} />
+          </nav>
         </div>
-        {status === 'live' && (
-          <button data-testid="mat-button" className="px-3 py-1 rounded-full bg-white/15 text-sm" onClick={() => setEditMat(!editMat)}>
-            Mat {matStatus?.source === 'manual' ? '(manual)' : matStatus?.fit ? '✓' : '?'}
-          </button>
-        )}
-        <button data-testid="history-button" className="px-3 py-1 rounded-full bg-white/15 text-sm" onClick={() => setSide(side === 'history' ? null : 'history')}>History</button>
-        <button data-testid="settings-button" className="px-3 py-1 rounded-full bg-white/15 text-sm" onClick={() => setSide(side === 'settings' ? null : 'settings')}>Settings</button>
-        <div data-testid="clubs" className="flex gap-1">
+        <div data-testid="clubs" role="group" aria-label="Club" className="flex gap-1 overflow-x-auto no-scrollbar max-w-full">
           {CLUBS.map((c) => (
-            <button
-              key={c.id}
-              className={`px-2 py-1 rounded-full text-xs font-semibold ${settings.club === c.id ? 'bg-emerald-500 text-black' : 'bg-white/15'}`}
-              onClick={() => setSettings({ club: c.id })}
-            >
+            <button key={c.id} className="chip min-h-8 px-3 font-mono shrink-0" aria-pressed={settings.club === c.id} aria-label={c.name} onClick={() => setSettings({ club: c.id })}>
               {c.id}
             </button>
           ))}
         </div>
-      </div>
+      </header>
+
       {matStatus?.warning && (
-        <div data-testid="mat-warning" className="absolute top-14 left-3 max-w-sm px-3 py-1 rounded-lg bg-amber-500/90 text-black text-xs">
+        <div data-testid="mat-warning" role="alert" className="absolute z-10 top-[6.5rem] left-1/2 -translate-x-1/2 max-w-[min(24rem,calc(100%-1rem))] px-3 py-1.5 rounded-xl bg-amber/95 text-[#1c1300] text-xs font-medium">
           {matStatus.warning}
         </div>
       )}
       {editMat && (
-        <div className="absolute left-1/2 -translate-x-1/2 top-14 flex gap-2">
-          <button className="px-4 py-2 rounded-xl bg-emerald-500 text-black font-semibold" onClick={() => setEditMat(false)}>Done</button>
-          <button className="px-4 py-2 rounded-xl bg-white/15" onClick={() => { setSettings({ manualCorners: null }); setEditMat(false); }}>Reset to auto</button>
+        <div className="absolute z-20 left-1/2 -translate-x-1/2 top-[9rem] flex gap-2">
+          <button className="btn btn-primary" onClick={() => setEditMat(false)}>Done</button>
+          <button className="btn glass" onClick={() => { setSettings({ manualCorners: null }); setEditMat(false); }}>Reset to auto</button>
         </div>
       )}
 
       <div
         ref={probeRef}
         data-testid="probe"
-        className="absolute top-3 right-3 max-w-52 portrait:max-w-none portrait:top-24 portrait:left-3 px-2 py-1 rounded bg-black/60 font-mono text-xs"
+        className="absolute z-10 right-2 sm:right-3 top-[6.25rem] max-w-[min(17rem,calc(100%-1rem))] px-2 py-1 rounded-lg glass font-mono text-[11px] leading-snug text-ink-2 break-words"
         onClick={() => engineRef.current?.resume()}
       >
         camera off · fps —
       </div>
       {status === 'live' && videoSize.h > videoSize.w && (
-        <div data-testid="portrait-note" className="absolute left-3 right-3 portrait:top-40 top-24 mx-auto max-w-md px-3 py-1 rounded-lg bg-sky-600/90 text-xs">
-          Portrait camera ({videoSize.w}×{videoSize.h}). This works, but the intended setup is the iPad in landscape, face-on, 2 to 2.5 m away.
+        <div data-testid="portrait-note" className="absolute z-10 left-2 right-2 top-[9.5rem] mx-auto max-w-md px-3 py-1.5 rounded-xl glass text-xs text-ink-2">
+          Portrait camera ({videoSize.w}×{videoSize.h}). This works; a landscape view, face-on, with the whole mat in the picture gives the best results.
         </div>
       )}
 
-      {shot && (
-        <div data-testid="metrics" className="absolute bottom-3 left-3 portrait:right-3 flex flex-wrap gap-4 px-3 py-2 rounded-xl bg-black/70 text-sm">
-          <Metric label="Carry" value={dist(shot.model.flight.carryM, units)} est />
-          <Metric label="Offline" value={offline(shot.model.flight.offlineM, units)} est />
-          <Metric label="Low point" value={shot.divot?.found ? `${signed(shot.divot.lowPointCm!)} cm` : '—'} est />
-          <Metric label="Tempo" value={`${shot.tempo.toFixed(1)}:1`} />
-          <button className="px-2 rounded bg-white/10" onClick={() => { setShowShot(true); setSide('shot'); }}>Shot</button>
-        </div>
+      {drill && <DrillHud run={drill} onEnd={endDrill} />}
+
+      {shot && confidence && !(showGuide && side === null) && (
+        <ShotHud shot={shot} units={units} confidence={confidence} onOpen={() => { setShowShot(true); setSide('shot'); }} />
       )}
 
       {side === 'shot' && shot && showShot && (
-        <div className="absolute right-3 top-12 w-[min(46vw,560px)] portrait:w-auto portrait:left-3 max-h-[calc(100%-4rem)] overflow-y-auto">
-          <ShotPanel shot={shot} previous={history} units={units} onClose={() => setShowShot(false)} onCalibrate={calibrate} />
-        </div>
+        <ShotPanel shot={shot} previous={history} units={units} confidence={confidence ?? undefined} onClose={() => { setShowShot(false); setSide(null); }} onCalibrate={calibrate} />
       )}
-      {side === 'history' && (
-        <div className="absolute right-3 top-12 w-[min(40vw,420px)] portrait:w-auto portrait:left-3 max-h-[calc(100%-4rem)] overflow-y-auto">
-          <HistoryView units={units} refresh={saved} onClose={() => setSide(null)} />
-        </div>
-      )}
-      {side === 'settings' && (
-        <div className="absolute right-3 top-12 w-[min(40vw,420px)] portrait:w-auto portrait:left-3 max-h-[calc(100%-4rem)] overflow-y-auto">
-          <SettingsView s={settings} set={setSettings} onClose={() => setSide(null)} />
-        </div>
-      )}
+      {side === 'history' && <HistoryView units={units} refresh={saved} onClose={() => setSide(null)} />}
+      {side === 'settings' && <SettingsView s={settings} set={setSettings} onClose={() => setSide(null)} onRerunSetup={rerunGuide} />}
+      {side === 'stats' && <StatsView units={units} refresh={saved} sessionStart={SESSION_START} onClose={() => setSide(null)} />}
+      {side === 'drills' && <DrillsView onStart={startDrill} onClose={() => setSide(null)} refresh={drillsSaved} />}
 
-      {status !== 'live' && (
-        <div className="absolute inset-0 flex items-center justify-center">
-          <div className="max-w-md mx-4 p-6 rounded-2xl bg-neutral-900/90 space-y-4">
-            <h1 className="text-2xl font-bold">swingcam</h1>
-            <p className="text-sm text-neutral-300">
-              Ball-free golf practice, all on this iPad. Stand face-on to the front camera, 2 to 2.5 m away, iPad at hip height and
-              tilted down so it sees your head and the whole mat. Turn off Center Stage (Control Centre, Video Effects) and use bright light
-              for 60 fps. Landscape on the iPad is the intended setup; a phone or portrait camera works for trying it out.
-            </p>
-            <button className="w-full py-3 rounded-xl bg-emerald-500 text-black font-bold disabled:opacity-50" disabled={status === 'starting'} onClick={start}>
-              {status === 'starting' ? 'Starting…' : 'Start camera'}
-            </button>
-            {status === 'error' && <p className="text-red-400 text-sm">{error}</p>}
-          </div>
-        </div>
+      {showGuide && (
+        <Onboarding
+          key={guideKey}
+          guided={guide === 'guided'}
+          status={status}
+          error={error}
+          onStart={start}
+          frame={frameCheckRef}
+          mat={matStatus}
+          shots={shotCount}
+          onLockMat={lockMat}
+          onAdjustMat={() => setEditMat(true)}
+          onFinish={finishGuide}
+        />
       )}
     </div>
   );
+}
+
+function NavButton({ id, label, icon, active, onClick }: { id: string; label: string; icon: React.ReactNode; active: boolean; onClick: () => void }) {
+  return (
+    <button data-testid={`${id}-button`} className="btn btn-icon h-9 min-h-9 glass" aria-pressed={active} aria-label={label} onClick={onClick}>
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={active ? 'text-accent' : ''}>
+        {icon}
+      </svg>
+      <span className="hidden lg:inline">{label}</span>
+    </button>
+  );
+}
+
+/** Head to feet inside the frame (normalised landmarks: nose 0, ankles 27 and 28). */
+function fullBody(l: Landmark[]): boolean {
+  const pts = [l[0], l[27], l[28]];
+  return pts.every((p) => p && (p.visibility ?? 1) > 0.5 && p.y > 0.01 && p.y < 0.99 && p.x > 0.01 && p.x < 0.99);
 }
 
 /** Plain numbers for tests and debugging (window.__swingcam.shots). */
@@ -298,16 +404,4 @@ function defaultCorners(w: number, h: number): Pt[] {
     { x: w * 0.75, y: h * 0.95 },
     { x: w * 0.25, y: h * 0.95 },
   ];
-}
-
-function Metric({ label, value, est }: { label: string; value: string; est?: boolean }) {
-  return (
-    <div className="flex flex-col">
-      <span className="text-[10px] uppercase tracking-wider text-neutral-400">
-        {label}
-        {est && <span title="estimate"> ~</span>}
-      </span>
-      <span className="font-semibold tabular-nums">{value}</span>
-    </div>
-  );
 }

@@ -43,6 +43,19 @@ dispersion plot and per-club averages.
   DOM refs; React only re-renders once per shot. Pose runs in per-frame (IMAGE) mode by default because
   the tracking mode smooths landmarks and lags ~0.1 s in the slow phases of the swing (`?posemode=video`
   switches back).
+- **Probe panel** (top right; under the buttons in portrait). Written every 500 ms by a wall-clock
+  timer, not by the frame loop, so it keeps updating when frames stop: `720×1280 · 30.0 fps (asked 60)
+  · pose GPU 25 ms (warm-up 509)`. It says `0 fps — video paused (tap here)` or `0 fps — no new
+  frames` when no frames arrive, and `polled` when `requestVideoFrameCallback` is missing or never
+  fires (it then polls the decoded-frame counter from `getVideoPlaybackQuality`; a camera stream's
+  `currentTime` moves with the display, not the camera). The first pose call (WebGL shader
+  compilation, model init) is shown as the warm-up; the other number is the steady-state mean. If the
+  GPU steady state is over 60 ms, the CPU (WASM) delegate is tried and the faster one kept; both
+  numbers stay in the probe. `?delegate=gpu` or `?delegate=cpu` forces one. Pose gets the frame scaled
+  to 640 px on the long side.
+- **Portrait.** A phone held upright gives a portrait stream (720×1280). Pose, the swing state machine
+  (torso units, aspect-corrected) and the mat fit all work on it, and the layout adapts, but the
+  intended setup is the iPad in landscape; the app says so when the stream is portrait.
 - **Swing state machine** (`src/core/swingState.ts`): IDLE → ADDRESS (hands still near hip height for
   1 s) → BACKSWING → DOWNSWING → impact (hands sweep back through the address position) →
   FOLLOW_THROUGH (0.5 s, so the club clears the mat) → PROCESS. Takeaway and top are extrapolated from

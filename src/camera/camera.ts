@@ -9,11 +9,18 @@ export async function openCamera(video: HTMLVideoElement, fps = 60): Promise<{ s
     audio: false,
     video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: fps } },
   });
-  video.srcObject = stream;
+  // iOS WebKit: muted + playsinline (attribute too) + autoplay, then an explicit play() inside the
+  // tap that started the camera, or the element shows nothing and delivers no frames
   video.muted = true;
   video.playsInline = true;
-  await video.play();
+  video.autoplay = true;
+  video.setAttribute('playsinline', '');
+  video.setAttribute('muted', '');
+  video.srcObject = stream;
+  const playing = video.play();
   if (!video.videoWidth) await new Promise((r) => video.addEventListener('loadedmetadata', r, { once: true }));
+  await playing;
+  if (video.paused) throw new Error('The camera video did not start playing (tap Start camera again).');
   const track = stream.getVideoTracks()[0];
   const s = track.getSettings();
   return {

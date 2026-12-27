@@ -14,8 +14,13 @@ export type PoseRunner = {
 /** URL of a file in public/, relative to the page (the app works under any base path). */
 export const assetUrl = (p: string) => new URL(p, document.baseURI).href;
 
-/** delegate: GPU by default (WebGL on the iPad); ?delegate=cpu forces the CPU (XNNPACK) path. */
-export async function createPose(prefer: 'GPU' | 'CPU' = 'GPU', mode: 'VIDEO' | 'IMAGE' = 'VIDEO'): Promise<PoseRunner> {
+/** Long side of the image handed to the landmarker. The lite model runs at 256x256 internally,
+ *  so a 1280x720 camera frame is first drawn into a canvas of this size: much less to upload to
+ *  WebGL (or to read back for the CPU delegate) and the same landmarks (they are normalized). */
+export const POSE_INPUT_MAX = 640;
+
+/** delegate: GPU (WebGL) or CPU (WASM/XNNPACK). If the GPU landmarker cannot be created, CPU. */
+export async function createPose(prefer: 'GPU' | 'CPU' = 'GPU', mode: 'VIDEO' | 'IMAGE' = 'VIDEO', maxSide = POSE_INPUT_MAX): Promise<PoseRunner> {
   const fileset = {
     wasmLoaderPath: assetUrl('mediapipe/vision_wasm_internal.js'),
     wasmBinaryPath: assetUrl('mediapipe/vision_wasm_internal.wasm'),
@@ -38,6 +43,21 @@ export async function createPose(prefer: 'GPU' | 'CPU' = 'GPU', mode: 'VIDEO' | 
     lm = await make('CPU');
   }
   let lastTs = -1;
+  let canvas: HTMLCanvasElement | null = null;
+  const fit = (source: HTMLVideoElement | HTMLCanvasElement | ImageBitmap) => {
+    const w = source instanceof HTMLVideoElement ? source.videoWidth : source.width;
+    const h = source instanceof HTMLVideoElement ? source.videoHeight : source.height;
+    const k = maxSide / Math.max(w, h);
+    if (!(k < 1)) return source;
+    canvas ??= document.createElement('canvas');
+    const cw = Math.round(w * k), ch = Math.round(h * k);
+    if (canvas.width !== cw || canvas.height !== ch) {
+      canvas.width = cw;
+      canvas.height = ch;
+    }
+    canvas.getContext('2d')!.drawImage(source, 0, 0, cw, ch);
+    return canvas;
+  };
   return {
     delegate,
     detect(source, timestampMs) {
@@ -45,7 +65,8 @@ export async function createPose(prefer: 'GPU' | 'CPU' = 'GPU', mode: 'VIDEO' | 
       const ts = Math.max(timestampMs, lastTs + 0.001);
       lastTs = ts;
       const t0 = performance.now();
-      const r = mode === 'VIDEO' ? lm.detectForVideo(source, ts) : lm.detect(source);
+      const input = fit(source);
+      const r = mode === 'VIDEO' ? lm.detectForVideo(input, ts) : lm.detect(input);
       const ms = performance.now() - t0;
       const first = r.landmarks?.[0];
       return { landmarks: first ? (first.map((l) => ({ x: l.x, y: l.y, z: l.z, visibility: l.visibility ?? 1 })) as Landmark[]) : null, ms };

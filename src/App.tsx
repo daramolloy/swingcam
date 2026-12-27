@@ -84,9 +84,13 @@ export default function App() {
         // test clip, stepped frame by frame (see Engine.stepLoop)
         const v = videoRef.current!;
         v.muted = true;
+        // stepped by seeking: it must not play by itself (the element has autoPlay for the camera)
+        v.autoplay = false;
+        v.removeAttribute('autoplay');
         // a blob URL is always seekable (a plain response without byte ranges may not be)
         v.src = URL.createObjectURL(await (await fetch(clip)).blob());
         await new Promise((r, j) => { v.onloadeddata = r; v.onerror = () => j(new Error('could not load the clip')); });
+        v.pause();
         info = { width: v.videoWidth, height: v.videoHeight, requestedFps: 0, settingsFps: Number(params.get('clipfps') ?? 30), label: 'clip' };
       } else {
         const cam = await openCamera(videoRef.current!, 60);
@@ -144,9 +148,15 @@ export default function App() {
     setSettings({ calibration: { ...s.calibration, [shot.model.club.id]: k } });
   }
 
-  useEffect(() => () => {
-    engineRef.current?.stop();
-    stopCamera(streamRef.current);
+  useEffect(() => {
+    // iOS pauses the camera video when the page is hidden; resume when it comes back
+    const onVis = () => { if (document.visibilityState === 'visible') engineRef.current?.resume(); };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      engineRef.current?.stop();
+      stopCamera(streamRef.current);
+    };
   }, []);
 
   const corners: Pt[] | null = matStatus?.fit?.corners ?? (videoSize.w ? defaultCorners(videoSize.w, videoSize.h) : null);
@@ -156,7 +166,8 @@ export default function App() {
     <div className="fixed inset-0 bg-black text-white select-none overflow-hidden">
       {/* mirrored preview: video and overlay flip together; processing uses the unmirrored frame */}
       <div data-testid="preview" className="absolute inset-0" style={{ transform: 'scaleX(-1)' }}>
-        <video ref={videoRef} className="absolute inset-0 w-full h-full object-contain" playsInline muted />
+        {/* rendered (not display:none) and muted + playsInline + autoPlay: iOS WebKit only delivers frames to a playing, rendered inline video */}
+        <video ref={videoRef} className="absolute inset-0 w-full h-full object-contain" playsInline muted autoPlay />
         <canvas ref={overlayRef} className="absolute inset-0 w-full h-full object-contain pointer-events-none" />
         {editMat && corners && (
           <MatEditor w={videoSize.w} h={videoSize.h} corners={corners} onChange={(c) => setSettings({ manualCorners: { w: videoSize.w, h: videoSize.h, corners: c } })} />
@@ -164,7 +175,7 @@ export default function App() {
       </div>
 
       {/* top bar: state badge, mat, clubs */}
-      <div className="absolute top-3 left-3 right-56 flex items-center gap-2 flex-wrap">
+      <div className="absolute top-3 left-3 right-56 portrait:right-3 flex items-center gap-2 flex-wrap">
         <div ref={badgeRef} data-testid="badge" className="px-3 py-1 rounded-full bg-white/15 backdrop-blur text-sm font-semibold tracking-wide">
           READY
         </div>
@@ -199,12 +210,22 @@ export default function App() {
         </div>
       )}
 
-      <div ref={probeRef} data-testid="probe" className="absolute top-3 right-3 px-2 py-1 rounded bg-black/60 font-mono text-xs">
+      <div
+        ref={probeRef}
+        data-testid="probe"
+        className="absolute top-3 right-3 max-w-52 portrait:max-w-none portrait:top-24 portrait:left-3 px-2 py-1 rounded bg-black/60 font-mono text-xs"
+        onClick={() => engineRef.current?.resume()}
+      >
         camera off · fps —
       </div>
+      {status === 'live' && videoSize.h > videoSize.w && (
+        <div data-testid="portrait-note" className="absolute left-3 right-3 portrait:top-40 top-24 mx-auto max-w-md px-3 py-1 rounded-lg bg-sky-600/90 text-xs">
+          Portrait camera ({videoSize.w}×{videoSize.h}). This works, but the intended setup is the iPad in landscape, face-on, 2 to 2.5 m away.
+        </div>
+      )}
 
       {shot && (
-        <div data-testid="metrics" className="absolute bottom-3 left-3 flex gap-4 px-3 py-2 rounded-xl bg-black/70 text-sm">
+        <div data-testid="metrics" className="absolute bottom-3 left-3 portrait:right-3 flex flex-wrap gap-4 px-3 py-2 rounded-xl bg-black/70 text-sm">
           <Metric label="Carry" value={dist(shot.model.flight.carryM, units)} est />
           <Metric label="Offline" value={offline(shot.model.flight.offlineM, units)} est />
           <Metric label="Low point" value={shot.divot?.found ? `${signed(shot.divot.lowPointCm!)} cm` : '—'} est />
@@ -214,17 +235,17 @@ export default function App() {
       )}
 
       {side === 'shot' && shot && showShot && (
-        <div className="absolute right-3 top-12 w-[min(46vw,560px)]">
+        <div className="absolute right-3 top-12 w-[min(46vw,560px)] portrait:w-auto portrait:left-3 max-h-[calc(100%-4rem)] overflow-y-auto">
           <ShotPanel shot={shot} previous={history} units={units} onClose={() => setShowShot(false)} onCalibrate={calibrate} />
         </div>
       )}
       {side === 'history' && (
-        <div className="absolute right-3 top-12 w-[min(40vw,420px)]">
+        <div className="absolute right-3 top-12 w-[min(40vw,420px)] portrait:w-auto portrait:left-3 max-h-[calc(100%-4rem)] overflow-y-auto">
           <HistoryView units={units} refresh={saved} onClose={() => setSide(null)} />
         </div>
       )}
       {side === 'settings' && (
-        <div className="absolute right-3 top-12 w-[min(40vw,420px)]">
+        <div className="absolute right-3 top-12 w-[min(40vw,420px)] portrait:w-auto portrait:left-3 max-h-[calc(100%-4rem)] overflow-y-auto">
           <SettingsView s={settings} set={setSettings} onClose={() => setSide(null)} />
         </div>
       )}
@@ -236,7 +257,7 @@ export default function App() {
             <p className="text-sm text-neutral-300">
               Ball-free golf practice, all on this iPad. Stand face-on to the front camera, 2 to 2.5 m away, iPad at hip height and
               tilted down so it sees your head and the whole mat. Turn off Center Stage (Control Centre, Video Effects) and use bright light
-              for 60 fps.
+              for 60 fps. Landscape on the iPad is the intended setup; a phone or portrait camera works for trying it out.
             </p>
             <button className="w-full py-3 rounded-xl bg-emerald-500 text-black font-bold disabled:opacity-50" disabled={status === 'starting'} onClick={start}>
               {status === 'starting' ? 'Starting…' : 'Start camera'}

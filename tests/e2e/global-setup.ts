@@ -15,4 +15,9 @@ export default function globalSetup() {
   if (!existsSync(webm) || statSync(webm).mtimeMs < statSync(clip).mtimeMs) {
     execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-i', clip, '-c:v', 'libvpx-vp9', '-lossless', '1', '-row-mt', '1', '-deadline', 'realtime', '-cpu-used', '8', '-g', '1', webm], { stdio: 'inherit' });
   }
+  // a portrait copy (360x640, the centre of the frame scaled up) for the phone-layout test
+  const portrait = join(root, '.cache', 'fakecam-portrait.y4m');
+  if (!existsSync(portrait) || statSync(portrait).mtimeMs < statSync(clip).mtimeMs) {
+    execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-i', clip, '-vf', 'crop=202:360,scale=360:640', '-pix_fmt', 'yuv420p', portrait], { stdio: 'inherit' });
+  }
 }

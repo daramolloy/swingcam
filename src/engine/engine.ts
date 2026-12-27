@@ -151,11 +151,16 @@ export class Engine {
    *  on how fast this machine runs pose. Frame k is processed at time k / fps. */
   stepFps = 0;
   stepLoops = 3;
+  /** Demo mode: never run ahead of real time (a fast device would otherwise fast-forward). */
+  stepRealtime = false;
   private async stepLoop(fps: number) {
     const v = this.dom.video;
     const n = Math.round(v.duration * fps);
+    const t0 = performance.now();
     for (let k = 0; this.running && k < n * this.stepLoops; k++) {
       const i = k % n;
+      const ahead = t0 + (k * 1000) / fps - performance.now();
+      if (this.stepRealtime && ahead > 1) await new Promise((r) => setTimeout(r, ahead));
       await new Promise<void>((r) => {
         v.addEventListener('seeked', () => r(), { once: true });
         v.currentTime = (i + 0.5) / fps;

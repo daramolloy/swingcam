@@ -16,6 +16,10 @@ import { MatEditor } from './ui/MatEditor.tsx';
 import { HistoryView } from './ui/HistoryView.tsx';
 import { SettingsView } from './ui/SettingsView.tsx';
 import { ShotPanel } from './ui/ShotPanel.tsx';
+import { GsproView } from './ui/GsproView.tsx';
+import { openConnectShot, relayUrl } from './bridge/openConnect.ts';
+import { RelayClient, loadBridge, saveBridge, servedByRelay, type BridgeSettings, type RelayStatus } from './bridge/relayClient.ts';
+import { DEMO_SETTINGS, demoClipUrl, demoSupported } from './engine/demo.ts';
 
 export default function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -37,22 +41,43 @@ export default function App() {
   const [matStatus, setMatStatus] = useState<MatStatus | null>(null);
   const [editMat, setEditMat] = useState(false);
   const [videoSize, setVideoSize] = useState({ w: 0, h: 0 });
-  const [side, setSide] = useState<'shot' | 'history' | 'settings' | null>(null);
+  const [side, setSide] = useState<'shot' | 'history' | 'settings' | 'gspro' | null>(null);
   const [saved, setSaved] = useState(0);
+  // demo mode: the bundled synthetic clip instead of the camera (visitors without one)
+  const demoRef = useRef(false);
+  const [demo, setDemo] = useState(false);
+  // GSPro bridge (relay/swingcam_relay.py)
+  const relayRef = useRef<RelayClient | null>(null);
+  const [bridge, setBridgeState] = useState<BridgeSettings>(loadBridge);
+  const [viaRelay, setViaRelay] = useState(false);
+  const [relayStatus, setRelayStatus] = useState<RelayStatus>({ state: 'off', gspro: false, lastShot: 0, error: '', lastReply: '' });
+  /** Settings the pipeline sees: in demo mode the clip's own mat, golfer and no calibration. */
+  const pipelineSettings = (): Settings => (demoRef.current ? { ...settingsRef.current, ...DEMO_SETTINGS } : settingsRef.current);
 
   function setSettings(patch: Partial<Settings>) {
     const next = { ...settingsRef.current, ...patch };
     settingsRef.current = next;
     setSettingsState(next);
     saveSettings(next);
-    matRef.current.configure(next.matWidthCm, next.matDepthCm, next.ballLineCm, next.manualCorners);
-    if (patch.handedness) sessionRef.current?.setHandedness(next.handedness);
+    const ps = pipelineSettings();
+    matRef.current.configure(ps.matWidthCm, ps.matDepthCm, ps.ballLineCm, ps.manualCorners);
+    if (patch.handedness && !demoRef.current) sessionRef.current?.setHandedness(next.handedness);
   }
 
   function onShot(c: ShotCapture) {
     // one-shot pipeline, off the frame callback
     setTimeout(() => {
-      const s = processShot(++shotsRef.current, c, matRef.current, settingsRef.current);
+      const s = processShot(++shotsRef.current, c, matRef.current, pipelineSettings());
+      // to GSPro through the relay (demo shots too, so the bridge can be tried without a camera)
+      const relay = relayRef.current;
+      if (relay) {
+        try {
+          relay.send(openConnectShot(s.model.launch.launch, s.model.launch.clubSpeedMps, s.n));
+          relay.ready(true, false);
+        } catch (e) {
+          console.warn('gspro', e);
+        }
+      }
       const dbg = engineRef.current!.debug as unknown as { shots: unknown[] };
       (dbg.shots ??= []).push(debugShot(s));
       setShot((prev) => {
@@ -61,6 +86,7 @@ export default function App() {
       });
       setShowShot(true);
       setSide('shot');
+      if (demoRef.current) return; // demo shots are not the visitor's: keep them out of the history
       const f = s.model.flight, l = s.model.launch, d = s.divot;
       addShot({
         at: s.at, club: s.model.club.id, carryM: f.carryM, offlineM: f.offlineM, apexM: f.apexM, tempo: s.tempo,
@@ -73,12 +99,14 @@ export default function App() {
     }, 0);
   }
 
-  async function start() {
+  async function start(asDemo = false) {
     setStatus('starting');
     unlockAudio();
+    demoRef.current = asDemo;
+    setDemo(asDemo);
     try {
       const params = new URLSearchParams(location.search);
-      const clip = params.get('clip');
+      const clip = params.get('clip') ?? (asDemo ? demoClipUrl(videoRef.current!) : null);
       let info;
       if (clip) {
         // test clip, stepped frame by frame (see Engine.stepLoop)
@@ -101,9 +129,14 @@ export default function App() {
       const eng = new Engine({ video: videoRef.current!, overlay: overlayRef.current!, probe: probeRef.current!, badge: badgeRef.current! });
       eng.settingsFps = info.settingsFps;
       if (clip) eng.stepFps = info.settingsFps;
+      if (asDemo) {
+        // loop the clip forever at its real speed
+        eng.stepLoops = Infinity;
+        eng.stepRealtime = true;
+      }
       engineRef.current = eng;
       const mat = matRef.current;
-      const s = settingsRef.current;
+      const s = pipelineSettings();
       mat.configure(s.matWidthCm, s.matDepthCm, s.ballLineCm, s.manualCorners);
       mat.onChange = (st) => {
         setMatStatus({ ...st });
@@ -115,6 +148,7 @@ export default function App() {
           onShot,
           onAddress: (still) => {
             if (settingsRef.current.chime) chime();
+            relayRef.current?.ready(true, true);
             mat.refit(still.image);
           },
         },
@@ -144,9 +178,43 @@ export default function App() {
   function calibrate(carryM: number) {
     if (!shot) return;
     const s = settingsRef.current;
+    if (demoRef.current) return; // calibrating on the synthetic clip would skew the visitor's clubs
     const k = solveCalibration(shot.model.club, shot.model.rawSpeedMps, shot.divot, shot.handedness, carryM);
     setSettings({ calibration: { ...s.calibration, [shot.model.club.id]: k } });
   }
+
+  // GSPro bridge: connect when this page is served by the relay, or when a relay address is set
+  function setBridge(b: BridgeSettings) {
+    setBridgeState(b);
+    saveBridge(b);
+  }
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const served = await servedByRelay();
+      if (cancelled) return;
+      setViaRelay(served);
+      relayRef.current?.close();
+      relayRef.current = null;
+      if (!served && !(bridge.enabled && bridge.url)) return;
+      const c = new RelayClient(relayUrl(location.href, served ? null : bridge.url));
+      c.onChange = (st) => setRelayStatus(st);
+      relayRef.current = c;
+      c.connect();
+    })();
+    return () => {
+      cancelled = true;
+      relayRef.current?.close();
+      relayRef.current = null;
+    };
+  }, [bridge.enabled, bridge.url]);
+
+  useEffect(() => {
+    // ?demo=1: start the demo straight away (a link for visitors)
+    if (new URLSearchParams(location.search).get('demo') !== '1' || demoAutostarted) return;
+    demoAutostarted = true; // once, also under StrictMode's double effects
+    void start(true);
+  }, []);
 
   useEffect(() => {
     // iOS pauses the camera video when the page is hidden; resume when it comes back
@@ -186,6 +254,9 @@ export default function App() {
         )}
         <button data-testid="history-button" className="px-3 py-1 rounded-full bg-white/15 text-sm" onClick={() => setSide(side === 'history' ? null : 'history')}>History</button>
         <button data-testid="settings-button" className="px-3 py-1 rounded-full bg-white/15 text-sm" onClick={() => setSide(side === 'settings' ? null : 'settings')}>Settings</button>
+        <button data-testid="gspro-button" className="px-3 py-1 rounded-full bg-white/15 text-sm" onClick={() => setSide(side === 'gspro' ? null : 'gspro')}>
+          GSPro{relayStatus.state === 'connected' ? (relayStatus.gspro ? ' ✓' : ' …') : ''}
+        </button>
         <div data-testid="clubs" className="flex gap-1">
           {CLUBS.map((c) => (
             <button
@@ -198,6 +269,13 @@ export default function App() {
           ))}
         </div>
       </div>
+      {demo && status === 'live' && (
+        <div data-testid="demo-banner" className="absolute bottom-20 left-1/2 -translate-x-1/2 max-w-md px-3 py-1 rounded-lg bg-fuchsia-600/90 text-xs text-center">
+          Demo: a rendered, synthetic golfer and mat run through the full pipeline (pose, swing timing, mat, divot, flight). Not a real
+          swing; these shots are not saved.{' '}
+          <button className="underline" onClick={() => location.reload()}>Use my camera</button>
+        </div>
+      )}
       {matStatus?.warning && (
         <div data-testid="mat-warning" className="absolute top-14 left-3 max-w-sm px-3 py-1 rounded-lg bg-amber-500/90 text-black text-xs">
           {matStatus.warning}
@@ -244,6 +322,11 @@ export default function App() {
           <HistoryView units={units} refresh={saved} onClose={() => setSide(null)} />
         </div>
       )}
+      {side === 'gspro' && (
+        <div className="absolute right-3 top-12 w-[min(44vw,460px)] portrait:w-auto portrait:left-3 max-h-[calc(100%-4rem)] overflow-y-auto">
+          <GsproView bridge={bridge} status={relayStatus} viaRelay={viaRelay} onChange={setBridge} onClose={() => setSide(null)} />
+        </div>
+      )}
       {side === 'settings' && (
         <div className="absolute right-3 top-12 w-[min(40vw,420px)] portrait:w-auto portrait:left-3 max-h-[calc(100%-4rem)] overflow-y-auto">
           <SettingsView s={settings} set={setSettings} onClose={() => setSide(null)} />
@@ -259,9 +342,23 @@ export default function App() {
               tilted down so it sees your head and the whole mat. Turn off Center Stage (Control Centre, Video Effects) and use bright light
               for 60 fps. Landscape on the iPad is the intended setup; a phone or portrait camera works for trying it out.
             </p>
-            <button className="w-full py-3 rounded-xl bg-emerald-500 text-black font-bold disabled:opacity-50" disabled={status === 'starting'} onClick={start}>
-              {status === 'starting' ? 'Starting…' : 'Start camera'}
-            </button>
+            {hasCamera() ? (
+              <button className="w-full py-3 rounded-xl bg-emerald-500 text-black font-bold disabled:opacity-50" disabled={status === 'starting'} onClick={() => start(false)}>
+                {status === 'starting' && !demo ? 'Starting…' : 'Start camera'}
+              </button>
+            ) : (
+              <p data-testid="no-camera" className="text-amber-300 text-sm">This browser has no camera access here. Watch the demo to see what swingcam does.</p>
+            )}
+            {demoSupported() && (
+              <button
+                data-testid="demo-button"
+                className={`w-full py-3 rounded-xl font-bold disabled:opacity-50 ${hasCamera() ? 'bg-white/10' : 'bg-emerald-500 text-black'}`}
+                disabled={status === 'starting'}
+                onClick={() => start(true)}
+              >
+                {status === 'starting' && demo ? 'Loading the demo…' : 'Watch the demo (no camera needed)'}
+              </button>
+            )}
             {status === 'error' && <p className="text-red-400 text-sm">{error}</p>}
           </div>
         </div>
@@ -289,6 +386,12 @@ function debugShot(s: Shot) {
     carryM: s.model.flight.carryM,
     offlineM: s.model.flight.offlineM,
   };
+}
+
+let demoAutostarted = false;
+
+function hasCamera() {
+  return typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getUserMedia && window.isSecureContext;
 }
 
 function defaultCorners(w: number, h: number): Pt[] {

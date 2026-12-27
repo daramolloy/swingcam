@@ -25,6 +25,8 @@ export type OpenConnectMessage = {
   ShotDataOptions: ShotDataOptions;
 };
 
+export type OpenConnectShot = OpenConnectMessage & { BallData: BallData; ClubData: ClubData };
+
 export const DEVICE_ID = 'swingcam';
 const D2R = Math.PI / 180;
 
@@ -34,7 +36,7 @@ const r = (x: number, dp: number, name: string) => {
   return Math.round(x * k) / k;
 };
 
-export function openConnectShot(l: Launch, clubSpeedMps: number, shotNumber: number, deviceId = DEVICE_ID): OpenConnectMessage {
+export function openConnectShot(l: Launch, clubSpeedMps: number, shotNumber: number, deviceId = DEVICE_ID): OpenConnectShot {
   const total = r(l.spinRpm, 0, 'TotalSpin');
   const axis = r(l.spinAxisDeg, 2, 'SpinAxis');
   return {

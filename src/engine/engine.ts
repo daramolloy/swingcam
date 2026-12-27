@@ -4,6 +4,7 @@
 // through refs. React only hears about discrete events (a finished shot).
 import { FpsMeter } from '../camera/fpsMeter.ts';
 import { createPose, type Landmark, type PoseRunner } from '../pose/pose.ts';
+import { readBarcode } from './barcode.ts';
 import { drawSkeleton } from './skeleton.ts';
 
 export type EngineDom = {
@@ -37,6 +38,8 @@ export class Engine {
   poseOverride: ((video: HTMLVideoElement) => Landmark[] | null) | null = null;
   lastLandmarks: Landmark[] | null = null;
   settingsFps = 0;
+  /** ?trace=1 (tests): per-frame clip index and hand position. */
+  trace: { i: number; t: number; hx: number; hy: number }[] | null = null;
 
   constructor(dom: EngineDom) {
     this.dom = dom;
@@ -52,6 +55,7 @@ export class Engine {
     const q = new URLSearchParams(location.search).get('delegate');
     this.pose = await createPose(q?.toLowerCase() === 'cpu' ? 'CPU' : 'GPU');
     this.debug.pose.delegate = this.pose.delegate;
+    if (new URLSearchParams(location.search).has('trace')) this.debug.trace = this.trace = [];
     this.running = true;
     this.schedule();
   }
@@ -69,7 +73,7 @@ export class Engine {
   private schedule() {
     if (!this.running) return;
     const v = this.dom.video;
-    if ('requestVideoFrameCallback' in v) v.requestVideoFrameCallback((now, meta) => this.frame(now, meta.mediaTime));
+    if ('requestVideoFrameCallback' in v) v.requestVideoFrameCallback((now, meta) => this.frame(Number.isFinite(meta.captureTime) ? meta.captureTime! : now, meta.mediaTime));
     else requestAnimationFrame((now) => this.frame(now, (v as HTMLVideoElement).currentTime));
   }
 
@@ -114,6 +118,7 @@ export class Engine {
     ctx.clearRect(0, 0, w, h);
     drawSkeleton(ctx, lms, w, h);
     const f: FrameCtx = { tS: nowMs / 1000, landmarks: lms, video, w, h };
+    if (this.trace) this.trace.push({ i: readBarcode(video), t: f.tS, hx: lms ? (lms[15].x + lms[16].x) / 2 : NaN, hy: lms ? (lms[15].y + lms[16].y) / 2 : NaN });
     for (const hook of this.hooks) hook(f);
     if (nowMs - this.lastProbe > 500) {
       this.lastProbe = nowMs;

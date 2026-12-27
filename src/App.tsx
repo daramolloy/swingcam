@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { openCamera, stopCamera } from './camera/camera.ts';
+import { cmPerTorso } from './core/scale.ts';
 import { Engine } from './engine/engine.ts';
+import { SwingSession, type ShotCapture } from './engine/session.ts';
+import { ReplayView } from './ui/ReplayView.tsx';
+
+type ShotSummary = { n: number; tempo: number; backswingS: number; downswingS: number; swayHeadCm: number; swayHipCm: number };
 
 export default function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -8,9 +13,32 @@ export default function App() {
   const probeRef = useRef<HTMLDivElement>(null);
   const badgeRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<Engine | null>(null);
+  const sessionRef = useRef<SwingSession | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const shotsRef = useRef(0);
   const [status, setStatus] = useState<'off' | 'starting' | 'live' | 'error'>('off');
   const [error, setError] = useState('');
+  const [capture, setCapture] = useState<ShotCapture | null>(null);
+  const [summary, setSummary] = useState<ShotSummary | null>(null);
+  const [showReplay, setShowReplay] = useState(false);
+  const heightCm = 175;
+
+  function onShot(c: ShotCapture) {
+    const k = cmPerTorso(heightCm);
+    const s: ShotSummary = {
+      n: ++shotsRef.current,
+      tempo: c.timing.tempo,
+      backswingS: c.timing.backswingS,
+      downswingS: c.timing.downswingS,
+      swayHeadCm: c.timing.swayHead * k,
+      swayHipCm: c.timing.swayHip * k,
+    };
+    const dbg = engineRef.current!.debug as unknown as { shots: ShotSummary[] };
+    (dbg.shots ??= []).push(s);
+    setCapture(c);
+    setSummary(s);
+    setShowReplay(true);
+  }
 
   async function start() {
     setStatus('starting');
@@ -20,6 +48,7 @@ export default function App() {
       const eng = new Engine({ video: videoRef.current!, overlay: overlayRef.current!, probe: probeRef.current!, badge: badgeRef.current! });
       eng.settingsFps = info.settingsFps;
       engineRef.current = eng;
+      sessionRef.current = new SwingSession(eng, { onShot });
       await eng.start();
       setStatus('live');
       document.body.dataset.ready = '1';
@@ -52,6 +81,22 @@ export default function App() {
         camera off · fps —
       </div>
 
+      {summary && (
+        <div data-testid="metrics" className="absolute bottom-3 left-3 flex gap-3 px-3 py-2 rounded-xl bg-black/70 text-sm">
+          <Metric label="Tempo" value={`${summary.tempo.toFixed(1)}:1`} />
+          <Metric label="Back / down" value={`${summary.backswingS.toFixed(2)} / ${summary.downswingS.toFixed(2)} s`} />
+          <Metric label="Head sway" value={`${summary.swayHeadCm.toFixed(0)} cm`} est />
+          <Metric label="Hip sway" value={`${summary.swayHipCm.toFixed(0)} cm`} est />
+          <button className="px-2 rounded bg-white/10" onClick={() => setShowReplay(true)}>Replay</button>
+        </div>
+      )}
+
+      {capture && showReplay && (
+        <div className="absolute right-3 bottom-3 w-[min(46vw,560px)]">
+          <ReplayView replay={capture.replay} onClose={() => setShowReplay(false)} />
+        </div>
+      )}
+
       {status !== 'live' && (
         <div className="absolute inset-0 flex items-center justify-center">
           <div className="max-w-md mx-4 p-6 rounded-2xl bg-neutral-900/90 space-y-4">
@@ -72,6 +117,18 @@ export default function App() {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+function Metric({ label, value, est }: { label: string; value: string; est?: boolean }) {
+  return (
+    <div className="flex flex-col">
+      <span className="text-[10px] uppercase tracking-wider text-neutral-400">
+        {label}
+        {est && <span title="estimate"> ~</span>}
+      </span>
+      <span className="font-semibold tabular-nums">{value}</span>
     </div>
   );
 }

@@ -1,0 +1,160 @@
+// Per-frame swing logic on top of the Engine: state machine, the replay ring buffer
+// (preallocated canvases), mat snapshots and the state badge. Still no React in here:
+// the only way out is the `onShot` callback, once per swing.
+import { FrameRing } from '../core/ringBuffer.ts';
+import { SwingStateMachine, type SwingEvent, type SwingState, type SwingTiming } from '../core/swingState.ts';
+import type { Engine, FrameCtx } from './engine.ts';
+
+export const REPLAY_SECONDS = 2.0;
+const REPLAY_WIDTH = 384;
+
+export type ReplaySlot = { canvas: HTMLCanvasElement; lms: Float32Array; has: boolean };
+export type Replay = { ring: FrameRing<ReplaySlot>; width: number; height: number; timing: SwingTiming };
+
+/** Full-resolution still of the camera frame (for the mat), unmirrored. */
+export type Still = { t: number; image: ImageData };
+
+export type ShotCapture = { timing: SwingTiming; replay: Replay; before: Still | null; after: Still | null; address: Still | null; fps: number };
+
+const BADGE: Record<SwingState, string> = {
+  IDLE: 'READY',
+  ADDRESS: 'ADDRESS',
+  BACKSWING: 'SWING',
+  DOWNSWING: 'SWING',
+  FOLLOW_THROUGH: 'SWING',
+  PROCESS: 'PROCESSING',
+};
+const BADGE_COLOR: Record<SwingState, string> = {
+  IDLE: 'rgba(255,255,255,0.15)',
+  ADDRESS: 'rgba(16,185,129,0.85)',
+  BACKSWING: 'rgba(245,158,11,0.9)',
+  DOWNSWING: 'rgba(245,158,11,0.9)',
+  FOLLOW_THROUGH: 'rgba(245,158,11,0.9)',
+  PROCESS: 'rgba(59,130,246,0.9)',
+};
+
+export type SessionHooks = {
+  onShot: (c: ShotCapture) => void;
+  onAddress?: (still: Still) => void;
+  onEvent?: (e: SwingEvent) => void;
+};
+
+export class SwingSession {
+  readonly machine: SwingStateMachine;
+  private live: FrameRing<ReplaySlot> | null = null;
+  private spare: FrameRing<ReplaySlot> | null = null;
+  private w = 0;
+  private h = 0;
+  private grab: HTMLCanvasElement = document.createElement('canvas');
+  private before: Still | null = null;
+  private address: Still | null = null;
+  private lastState: SwingState | null = null;
+  private hooks: SessionHooks;
+  private engine: Engine;
+  events: SwingEvent[] = [];
+
+  constructor(engine: Engine, hooks: SessionHooks, handedness: 'right' | 'left' = 'right') {
+    this.engine = engine;
+    this.hooks = hooks;
+    this.machine = new SwingStateMachine({ handedness });
+    engine.onFrame((f) => this.frame(f));
+    engine.debug.events = this.events;
+  }
+
+  setHandedness(h: 'right' | 'left') {
+    (this.machine.opts as { handedness: 'right' | 'left' }).handedness = h;
+    this.machine.reset();
+  }
+
+  private makeRing(w: number, h: number) {
+    const rh = Math.round((REPLAY_WIDTH * h) / w);
+    return new FrameRing<ReplaySlot>(REPLAY_SECONDS, 60, () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = REPLAY_WIDTH;
+      canvas.height = rh;
+      return { canvas, lms: new Float32Array(33 * 3), has: false };
+    });
+  }
+
+  /** Copy the current camera frame at full resolution (unmirrored). */
+  still(video: HTMLVideoElement, t: number): Still {
+    const c = this.grab;
+    if (c.width !== video.videoWidth || c.height !== video.videoHeight) {
+      c.width = video.videoWidth;
+      c.height = video.videoHeight;
+    }
+    const ctx = c.getContext('2d', { willReadFrequently: true })!;
+    ctx.drawImage(video, 0, 0);
+    return { t, image: ctx.getImageData(0, 0, c.width, c.height) };
+  }
+
+  private frame(f: FrameCtx) {
+    if (f.w !== this.w || f.h !== this.h || !this.live) {
+      this.w = f.w;
+      this.h = f.h;
+      this.live = this.makeRing(f.w, f.h);
+      this.spare = this.makeRing(f.w, f.h);
+      (this.machine.opts as { aspect: number }).aspect = f.w / f.h;
+    }
+    const lms = f.landmarks;
+    this.live.push(f.tS, (slot) => {
+      slot.canvas.getContext('2d')!.drawImage(f.video, 0, 0, slot.canvas.width, slot.canvas.height);
+      slot.has = !!lms;
+      if (lms) for (let i = 0; i < 33; i++) {
+        slot.lms[i * 3] = lms[i].x;
+        slot.lms[i * 3 + 1] = lms[i].y;
+        slot.lms[i * 3 + 2] = lms[i].visibility;
+      }
+    });
+    const evs = this.machine.update(f.tS, lms);
+    for (const e of evs) this.handle(e, f);
+    const st = this.machine.state;
+    this.engine.debug.state = st;
+    if (st !== this.lastState) {
+      this.lastState = st;
+      const b = this.engine.dom.badge;
+      b.textContent = BADGE[st];
+      b.style.background = BADGE_COLOR[st];
+    }
+  }
+
+  private handle(e: SwingEvent, f: FrameCtx) {
+    this.events.push(e);
+    if (this.events.length > 200) this.events.splice(0, 100);
+    this.hooks.onEvent?.(e);
+    switch (e.type) {
+      case 'address':
+        this.address = this.still(f.video, f.tS);
+        this.before = null;
+        this.hooks.onAddress?.(this.address);
+        break;
+      case 'takeaway':
+        // the club has left the ball: this is the cleanest "before" view of the mat
+        this.before = this.still(f.video, f.tS);
+        break;
+      case 'after': {
+        const after = this.still(f.video, f.tS);
+        // swap the rings: the frozen one becomes this shot's replay
+        const replayRing = this.live!;
+        replayRing.frozen = true;
+        this.live = this.spare!;
+        this.live.clear();
+        this.live.frozen = false;
+        this.spare = replayRing;
+        const rh = replayRing.items()[0]?.slot.canvas.height ?? 0;
+        this.hooks.onShot({
+          timing: e.timing,
+          replay: { ring: replayRing, width: REPLAY_WIDTH, height: rh, timing: e.timing },
+          before: this.before ?? this.address,
+          after,
+          address: this.address,
+          fps: this.engine.fps,
+        });
+        this.machine.finishProcessing();
+        break;
+      }
+      default:
+        break;
+    }
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "name": "swingcam",
+  "private": true,
+  "version": "0.1.0",
+  "description": "swingcam: a ball-free, on-device golf simulator for the iPad. Face-on front camera, pose, divot mat, RK4 ball flight. A static PWA.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "postinstall": "node scripts/copy-assets.mjs",
+    "assets": "node scripts/copy-assets.mjs",
+    "dev": "node scripts/copy-assets.mjs && vite --host 0.0.0.0 --port 5175 --strictPort",
+    "build": "node scripts/copy-assets.mjs && tsc --noEmit -p . && vite build",
+    "preview": "vite preview --port 4323 --strictPort",
+    "fakecam": "node scripts/make-fake-camera.ts",
+    "test:unit": "vitest run",
+    "test:e2e": "npm run build && playwright test",
+    "test": "vitest run && npm run build && playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@types/three": "^0.188.0",
+    "@vitejs/plugin-basic-ssl": "^2.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "@mediapipe/tasks-vision": "^1.5.0",
+    "@techstark/opencv-js": "^5.0.0-release.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "three": "^0.188.0"
+  }
+}

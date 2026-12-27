@@ -61,7 +61,26 @@ export class Engine {
     this.debug.pose.delegate = this.pose.delegate + ' ' + mode;
     if (new URLSearchParams(location.search).has('trace')) this.debug.trace = this.trace = [];
     this.running = true;
-    this.schedule();
+    if (this.stepFps) void this.stepLoop(this.stepFps);
+    else this.schedule();
+  }
+
+  /** Test clips (?clip=...): step through a video file frame by frame, so results do not depend
+   *  on how fast this machine runs pose. Frame k is processed at time k / fps. */
+  stepFps = 0;
+  stepLoops = 3;
+  private async stepLoop(fps: number) {
+    const v = this.dom.video;
+    const n = Math.round(v.duration * fps);
+    for (let k = 0; this.running && k < n * this.stepLoops; k++) {
+      const i = k % n;
+      await new Promise<void>((r) => {
+        v.addEventListener('seeked', () => r(), { once: true });
+        v.currentTime = (i + 0.5) / fps;
+      });
+      this.process((k * 1000) / fps);
+    }
+    this.debug.stepDone = true;
   }
 
   stop() {

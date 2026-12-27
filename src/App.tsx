@@ -1,29 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
 import { openCamera, stopCamera } from './camera/camera.ts';
-import { cmPerTorso } from './core/scale.ts';
+import { CLUBS } from './core/clubs.ts';
 import type { Pt } from './core/homography.ts';
+import type { Flight } from './core/rk4.ts';
+import { solveCalibration } from './core/shot.ts';
 import { Engine } from './engine/engine.ts';
+import { chime, unlockAudio } from './engine/chime.ts';
 import { MatController, type MatStatus } from './engine/matController.ts';
+import { processShot, type Shot } from './engine/shotPipeline.ts';
 import { SwingSession, type ShotCapture } from './engine/session.ts';
+import { addShot } from './store/history.ts';
 import { loadSettings, saveSettings, type Settings } from './store/settings.ts';
-import type { DivotResult } from './vision/divot.ts';
-import { DivotView } from './ui/DivotView.tsx';
+import { dist, offline, signed } from './ui/format.ts';
 import { MatEditor } from './ui/MatEditor.tsx';
-import { ReplayView } from './ui/ReplayView.tsx';
-
-export type Shot = {
-  n: number;
-  capture: ShotCapture;
-  tempo: number;
-  backswingS: number;
-  downswingS: number;
-  swayHeadCm: number;
-  swayHipCm: number;
-  divot: DivotResult | null;
-  ballLineCm: number;
-};
-
-type ShotDebug = Omit<Shot, 'capture' | 'divot'> & { divot: Omit<DivotResult, 'topdown'> | null };
+import { HistoryView } from './ui/HistoryView.tsx';
+import { SettingsView } from './ui/SettingsView.tsx';
+import { ShotPanel } from './ui/ShotPanel.tsx';
 
 export default function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -40,10 +32,13 @@ export default function App() {
   const [status, setStatus] = useState<'off' | 'starting' | 'live' | 'error'>('off');
   const [error, setError] = useState('');
   const [shot, setShot] = useState<Shot | null>(null);
-  const [showReplay, setShowReplay] = useState(false);
+  const [history, setHistory] = useState<Flight[]>([]);
+  const [showShot, setShowShot] = useState(false);
   const [matStatus, setMatStatus] = useState<MatStatus | null>(null);
   const [editMat, setEditMat] = useState(false);
   const [videoSize, setVideoSize] = useState({ w: 0, h: 0 });
+  const [side, setSide] = useState<'shot' | 'history' | 'settings' | null>(null);
+  const [saved, setSaved] = useState(0);
 
   function setSettings(patch: Partial<Settings>) {
     const next = { ...settingsRef.current, ...patch };
@@ -51,48 +46,57 @@ export default function App() {
     setSettingsState(next);
     saveSettings(next);
     matRef.current.configure(next.matWidthCm, next.matDepthCm, next.ballLineCm, next.manualCorners);
-    sessionRef.current?.setHandedness(next.handedness);
+    if (patch.handedness) sessionRef.current?.setHandedness(next.handedness);
   }
 
   function onShot(c: ShotCapture) {
-    const s = settingsRef.current;
-    const k = cmPerTorso(s.heightCm);
     // one-shot pipeline, off the frame callback
     setTimeout(() => {
-      let divot: DivotResult | null = null;
-      try {
-        if (c.before && c.after) divot = matRef.current.divot(c.before.image, c.after.image, s.handedness);
-      } catch (e) {
-        console.warn('divot analysis failed', e);
-      }
-      const result: Shot = {
-        n: ++shotsRef.current,
-        capture: c,
-        tempo: c.timing.tempo,
-        backswingS: c.timing.backswingS,
-        downswingS: c.timing.downswingS,
-        swayHeadCm: c.timing.swayHead * k,
-        swayHipCm: c.timing.swayHip * k,
-        divot,
-        ballLineCm: s.ballLineCm,
-      };
-      const dbg = engineRef.current!.debug as unknown as { shots: ShotDebug[] };
-      const { capture: _c, divot: d, ...rest } = result;
-      void _c;
-      (dbg.shots ??= []).push({ ...rest, divot: d ? { ...d, topdown: undefined } as Omit<DivotResult, 'topdown'> : null });
-      setShot(result);
-      setShowReplay(true);
+      const s = processShot(++shotsRef.current, c, matRef.current, settingsRef.current);
+      const dbg = engineRef.current!.debug as unknown as { shots: unknown[] };
+      (dbg.shots ??= []).push(debugShot(s));
+      setShot((prev) => {
+        if (prev) setHistory((h) => [...h, prev.model.flight].slice(-20));
+        return s;
+      });
+      setShowShot(true);
+      setSide('shot');
+      const f = s.model.flight, l = s.model.launch, d = s.divot;
+      addShot({
+        at: s.at, club: s.model.club.id, carryM: f.carryM, offlineM: f.offlineM, apexM: f.apexM, tempo: s.tempo,
+        clubSpeedMps: l.clubSpeedMps, ballSpeedMps: l.launch.ballSpeedMps,
+        lowPointCm: d?.found ? d.lowPointCm! : null, pathDeg: d?.found ? d.pathDeg! : null, faceDeg: d?.found ? d.faceDeg! : null,
+        strike: l.strike, speedSource: s.model.speedSource,
+      })
+        .then(() => setSaved((n) => n + 1))
+        .catch((e) => console.warn('history', e));
     }, 0);
   }
 
   async function start() {
     setStatus('starting');
+    unlockAudio();
     try {
-      const { stream, info } = await openCamera(videoRef.current!, 60);
-      streamRef.current = stream;
+      const params = new URLSearchParams(location.search);
+      const clip = params.get('clip');
+      let info;
+      if (clip) {
+        // test clip, stepped frame by frame (see Engine.stepLoop)
+        const v = videoRef.current!;
+        v.muted = true;
+        // a blob URL is always seekable (a plain response without byte ranges may not be)
+        v.src = URL.createObjectURL(await (await fetch(clip)).blob());
+        await new Promise((r, j) => { v.onloadeddata = r; v.onerror = () => j(new Error('could not load the clip')); });
+        info = { width: v.videoWidth, height: v.videoHeight, requestedFps: 0, settingsFps: Number(params.get('clipfps') ?? 30), label: 'clip' };
+      } else {
+        const cam = await openCamera(videoRef.current!, 60);
+        streamRef.current = cam.stream;
+        info = cam.info;
+      }
       setVideoSize({ w: info.width, h: info.height });
       const eng = new Engine({ video: videoRef.current!, overlay: overlayRef.current!, probe: probeRef.current!, badge: badgeRef.current! });
       eng.settingsFps = info.settingsFps;
+      if (clip) eng.stepFps = info.settingsFps;
       engineRef.current = eng;
       const mat = matRef.current;
       const s = settingsRef.current;
@@ -101,10 +105,20 @@ export default function App() {
         setMatStatus({ ...st });
         (eng.debug as unknown as { mat: unknown }).mat = st.fit ? { corners: st.fit.corners, source: st.source, warning: st.warning, pxPerCm: st.fit.pxPerCm, fitMs: st.fitMs } : null;
       };
-      const session = new SwingSession(eng, { onShot, onAddress: (still) => mat.refit(still.image) }, s.handedness);
+      const session = new SwingSession(
+        eng,
+        {
+          onShot,
+          onAddress: (still) => {
+            if (settingsRef.current.chime) chime();
+            mat.refit(still.image);
+          },
+        },
+        s.handedness,
+      );
       sessionRef.current = session;
       eng.onFrame(() => mat.draw(eng.overlayCtx));
-      // keep looking for the mat while idle until it is found
+      // keep looking for the mat while it is not found
       let lastTry = 0;
       eng.onFrame((f) => {
         if (mat.cv && !mat.status.fit && f.tS - lastTry > 2) {
@@ -123,12 +137,20 @@ export default function App() {
     }
   }
 
+  function calibrate(carryM: number) {
+    if (!shot) return;
+    const s = settingsRef.current;
+    const k = solveCalibration(shot.model.club, shot.model.rawSpeedMps, shot.divot, shot.handedness, carryM);
+    setSettings({ calibration: { ...s.calibration, [shot.model.club.id]: k } });
+  }
+
   useEffect(() => () => {
     engineRef.current?.stop();
     stopCamera(streamRef.current);
   }, []);
 
   const corners: Pt[] | null = matStatus?.fit?.corners ?? (videoSize.w ? defaultCorners(videoSize.w, videoSize.h) : null);
+  const units = settings.units;
 
   return (
     <div className="fixed inset-0 bg-black text-white select-none overflow-hidden">
@@ -137,16 +159,12 @@ export default function App() {
         <video ref={videoRef} className="absolute inset-0 w-full h-full object-contain" playsInline muted />
         <canvas ref={overlayRef} className="absolute inset-0 w-full h-full object-contain pointer-events-none" />
         {editMat && corners && (
-          <MatEditor
-            w={videoSize.w}
-            h={videoSize.h}
-            corners={corners}
-            onChange={(c) => setSettings({ manualCorners: { w: videoSize.w, h: videoSize.h, corners: c } })}
-          />
+          <MatEditor w={videoSize.w} h={videoSize.h} corners={corners} onChange={(c) => setSettings({ manualCorners: { w: videoSize.w, h: videoSize.h, corners: c } })} />
         )}
       </div>
 
-      <div className="absolute top-3 left-3 flex items-center gap-2">
+      {/* top bar: state badge, mat, clubs */}
+      <div className="absolute top-3 left-3 right-56 flex items-center gap-2 flex-wrap">
         <div ref={badgeRef} data-testid="badge" className="px-3 py-1 rounded-full bg-white/15 backdrop-blur text-sm font-semibold tracking-wide">
           READY
         </div>
@@ -155,14 +173,27 @@ export default function App() {
             Mat {matStatus?.source === 'manual' ? '(manual)' : matStatus?.fit ? '✓' : '?'}
           </button>
         )}
+        <button data-testid="history-button" className="px-3 py-1 rounded-full bg-white/15 text-sm" onClick={() => setSide(side === 'history' ? null : 'history')}>History</button>
+        <button data-testid="settings-button" className="px-3 py-1 rounded-full bg-white/15 text-sm" onClick={() => setSide(side === 'settings' ? null : 'settings')}>Settings</button>
+        <div data-testid="clubs" className="flex gap-1">
+          {CLUBS.map((c) => (
+            <button
+              key={c.id}
+              className={`px-2 py-1 rounded-full text-xs font-semibold ${settings.club === c.id ? 'bg-emerald-500 text-black' : 'bg-white/15'}`}
+              onClick={() => setSettings({ club: c.id })}
+            >
+              {c.id}
+            </button>
+          ))}
+        </div>
       </div>
       {matStatus?.warning && (
-        <div data-testid="mat-warning" className="absolute top-12 left-3 max-w-sm px-3 py-1 rounded-lg bg-amber-500/90 text-black text-xs">
+        <div data-testid="mat-warning" className="absolute top-14 left-3 max-w-sm px-3 py-1 rounded-lg bg-amber-500/90 text-black text-xs">
           {matStatus.warning}
         </div>
       )}
       {editMat && (
-        <div className="absolute left-1/2 -translate-x-1/2 top-3 flex gap-2">
+        <div className="absolute left-1/2 -translate-x-1/2 top-14 flex gap-2">
           <button className="px-4 py-2 rounded-xl bg-emerald-500 text-black font-semibold" onClick={() => setEditMat(false)}>Done</button>
           <button className="px-4 py-2 rounded-xl bg-white/15" onClick={() => { setSettings({ manualCorners: null }); setEditMat(false); }}>Reset to auto</button>
         </div>
@@ -173,20 +204,28 @@ export default function App() {
       </div>
 
       {shot && (
-        <div data-testid="metrics" className="absolute bottom-3 left-3 flex gap-3 px-3 py-2 rounded-xl bg-black/70 text-sm">
+        <div data-testid="metrics" className="absolute bottom-3 left-3 flex gap-4 px-3 py-2 rounded-xl bg-black/70 text-sm">
+          <Metric label="Carry" value={dist(shot.model.flight.carryM, units)} est />
+          <Metric label="Offline" value={offline(shot.model.flight.offlineM, units)} est />
+          <Metric label="Low point" value={shot.divot?.found ? `${signed(shot.divot.lowPointCm!)} cm` : '—'} est />
           <Metric label="Tempo" value={`${shot.tempo.toFixed(1)}:1`} />
-          <Metric label="Low point" value={shot.divot?.found ? `${fmtSigned(shot.divot.lowPointCm!)} cm` : '—'} est />
-          <Metric label="Path" value={shot.divot?.found ? `${fmtSigned(shot.divot.pathDeg!)}°` : '—'} est />
-          <Metric label="Face" value={shot.divot?.found ? `${fmtSigned(shot.divot.faceDeg!)}°` : '—'} est />
-          <Metric label="Head sway" value={`${shot.swayHeadCm.toFixed(0)} cm`} est />
-          <button className="px-2 rounded bg-white/10" onClick={() => setShowReplay(true)}>Shot</button>
+          <button className="px-2 rounded bg-white/10" onClick={() => { setShowShot(true); setSide('shot'); }}>Shot</button>
         </div>
       )}
 
-      {shot && showReplay && (
-        <div className="absolute right-3 bottom-3 w-[min(46vw,560px)] space-y-2">
-          {shot.divot && <DivotView divot={shot.divot} ballLineCm={shot.ballLineCm} />}
-          <ReplayView replay={shot.capture.replay} onClose={() => setShowReplay(false)} />
+      {side === 'shot' && shot && showShot && (
+        <div className="absolute right-3 top-12 w-[min(46vw,560px)]">
+          <ShotPanel shot={shot} previous={history} units={units} onClose={() => setShowShot(false)} onCalibrate={calibrate} />
+        </div>
+      )}
+      {side === 'history' && (
+        <div className="absolute right-3 top-12 w-[min(40vw,420px)]">
+          <HistoryView units={units} refresh={saved} onClose={() => setSide(null)} />
+        </div>
+      )}
+      {side === 'settings' && (
+        <div className="absolute right-3 top-12 w-[min(40vw,420px)]">
+          <SettingsView s={settings} set={setSettings} onClose={() => setSide(null)} />
         </div>
       )}
 
@@ -199,11 +238,7 @@ export default function App() {
               tilted down so it sees your head and the whole mat. Turn off Center Stage (Control Centre, Video Effects) and use bright light
               for 60 fps.
             </p>
-            <button
-              className="w-full py-3 rounded-xl bg-emerald-500 text-black font-bold disabled:opacity-50"
-              disabled={status === 'starting'}
-              onClick={start}
-            >
+            <button className="w-full py-3 rounded-xl bg-emerald-500 text-black font-bold disabled:opacity-50" disabled={status === 'starting'} onClick={start}>
               {status === 'starting' ? 'Starting…' : 'Start camera'}
             </button>
             {status === 'error' && <p className="text-red-400 text-sm">{error}</p>}
@@ -214,7 +249,26 @@ export default function App() {
   );
 }
 
-const fmtSigned = (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}`;
+/** Plain numbers for tests and debugging (window.__swingcam.shots). */
+function debugShot(s: Shot) {
+  const d = s.divot;
+  return {
+    n: s.n,
+    tempo: s.tempo,
+    backswingS: s.backswingS,
+    downswingS: s.downswingS,
+    swayHeadCm: s.swayHeadCm,
+    divot: d ? { found: d.found, centroidCm: d.centroidCm, pathDeg: d.pathDeg, faceDeg: d.faceDeg, lowPointCm: d.lowPointCm, lengthCm: d.lengthCm } : null,
+    club: s.model.club.id,
+    speedSource: s.model.speedSource,
+    speedSightings: s.speedSightings,
+    clubSpeedMps: s.model.launch.clubSpeedMps,
+    launch: s.model.launch.launch,
+    strike: s.model.launch.strike,
+    carryM: s.model.flight.carryM,
+    offlineM: s.model.flight.offlineM,
+  };
+}
 
 function defaultCorners(w: number, h: number): Pt[] {
   return [

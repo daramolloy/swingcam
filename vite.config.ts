@@ -38,6 +38,6 @@ export default defineConfig(({ command }) => ({
   base: './',
   plugins: [react(), tailwindcss(), ...(command === 'serve' && !process.env.PREVIEW ? [basicSsl()] : []), precacheList()],
   build: { target: 'es2022', chunkSizeWarningLimit: 1500 },
-  server: { host: '0.0.0.0', port: 5175, strictPort: true },
+  server: { host: '0.0.0.0', port: 5240, strictPort: true },
   test: { include: ['tests/unit/**/*.test.ts'], testTimeout: 30_000 },
 }));

@@ -7,6 +7,7 @@
 import { FrameClock, type FrameSource } from '../camera/frameClock.ts';
 import { DelegateChooser, type ChooserMode } from '../pose/delegateChooser.ts';
 import { createPose, type Landmark, type PoseRunner } from '../pose/pose.ts';
+import { PoseFilter } from '../pose/poseFilter.ts';
 import { readBarcode } from './barcode.ts';
 import { drawSkeleton } from './skeleton.ts';
 
@@ -53,6 +54,8 @@ export class Engine {
   /** Replaces pose detection (tests); returns landmarks for the current frame. */
   poseOverride: ((video: HTMLVideoElement) => Landmark[] | null) | null = null;
   lastLandmarks: Landmark[] | null = null;
+  /** pose robustness filter between the landmarker and the hooks (swing machine, skeleton) */
+  readonly poseFilter = new PoseFilter();
   settingsFps = 0;
   /** ?trace=1 (tests): per-frame clip index and hand position. */
   trace: { i: number; t: number; hx: number; hy: number }[] | null = null;
@@ -228,6 +231,8 @@ export class Engine {
     this.lastLandmarks = lms;
     d.pose.frames++;
     if (lms) d.pose.detected++;
+    // confidence gating, short-occlusion hold, hidden-wrist fill, glitch reject, One-Euro smoothing
+    lms = this.poseFilter.update(nowMs / 1000, lms);
     if (overlay.width !== w || overlay.height !== h) {
       overlay.width = w;
       overlay.height = h;

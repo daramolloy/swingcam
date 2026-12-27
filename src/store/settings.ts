@@ -1,5 +1,6 @@
 // User settings, kept in localStorage.
 import type { Pt } from '../core/homography.ts';
+import { DEFAULT_MAT_COLOR, type MatColor } from '../vision/matColor.ts';
 
 export type ClubId = 'PW' | '9i' | '8i' | '7i' | '6i' | '5i' | 'HY' | '3W' | 'DR';
 
@@ -17,6 +18,8 @@ export type Settings = {
   manualCorners: { w: number; h: number; corners: Pt[] } | null;
   /** per-club carry calibration: multiplier on the clubhead speed estimate */
   calibration: Partial<Record<ClubId, number>>;
+  /** mat colour thresholds for the auto fit (Settings, or learned from a tap in Mat debug) */
+  matColor: MatColor;
 };
 
 export const DEFAULTS: Settings = {
@@ -30,6 +33,7 @@ export const DEFAULTS: Settings = {
   chime: true,
   manualCorners: null,
   calibration: {},
+  matColor: DEFAULT_MAT_COLOR,
 };
 
 const KEY = 'swingcam.settings.v1';

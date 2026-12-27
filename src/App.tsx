@@ -20,6 +20,12 @@ import { GsproView } from './ui/GsproView.tsx';
 import { openConnectShot, relayUrl } from './bridge/openConnect.ts';
 import { RelayClient, loadBridge, saveBridge, servedByRelay, type BridgeSettings, type RelayStatus } from './bridge/relayClient.ts';
 import { DEMO_SETTINGS, demoClipUrl, demoSupported } from './engine/demo.ts';
+import { MatDebugOverlay, MatDebugPanel } from './ui/MatDebugView.tsx';
+import { learnColor } from './vision/matColor.ts';
+import type { FitDebug } from './vision/matFit.ts';
+import { buildDiagnostics, shareOrDownload } from './diag/diagnostics.ts';
+import { onUpdateStatus } from './pwa/updateStatus.ts';
+import { versionLabel } from './version.ts';
 
 export default function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -53,6 +59,83 @@ export default function App() {
   const [relayStatus, setRelayStatus] = useState<RelayStatus>({ state: 'off', gspro: false, lastShot: 0, error: '', lastReply: '' });
   /** Settings the pipeline sees: in demo mode the clip's own mat, golfer and no calibration. */
   const pipelineSettings = (): Settings => (demoRef.current ? { ...settingsRef.current, ...DEMO_SETTINGS } : settingsRef.current);
+  const [matDebugOpen, setMatDebugOpen] = useState(false);
+  const [matDebug, setMatDebug] = useState<FitDebug | null>(null);
+  const [learning, setLearning] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState('');
+  const [diag, setDiag] = useState<{ msg: string; file?: File } | null>(null);
+  const lastImageRef = useRef<ImageData | null>(null);
+  const [cvReady, setCvReady] = useState(false);
+
+  useEffect(() => onUpdateStatus((st) => setUpdateStatus(st)), []);
+
+  /** The current camera frame, full resolution, unmirrored (null before the camera runs). */
+  function grabFrame(): ImageData | null {
+    const v = videoRef.current, session = sessionRef.current;
+    if (!v || !session || !v.videoWidth) return null;
+    const img = session.still(v, performance.now() / 1000).image;
+    lastImageRef.current = img;
+    return img;
+  }
+
+  function refreshMatDebug() {
+    const img = grabFrame();
+    if (img) setMatDebug(matRef.current.debugFit(img));
+  }
+
+  // Mat debug runs the auto fit live (about 1.5 times a second) only while it is open
+  useEffect(() => {
+    if (!matDebugOpen || status !== 'live') return;
+    refreshMatDebug();
+    const id = setInterval(refreshMatDebug, 700);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [matDebugOpen, status]);
+
+  function resetMat() {
+    setSettings({ manualCorners: null });
+    setEditMat(false);
+    const st = matRef.current.reset(grabFrame());
+    setMatStatus({ ...st });
+    if (matDebugOpen) setMatDebug(matRef.current.lastDebug);
+  }
+
+  function learnAt(pt: Pt) {
+    const img = lastImageRef.current ?? grabFrame();
+    setLearning(false);
+    if (!img) return;
+    const color = learnColor(img, pt.x, pt.y);
+    setSettings({ matColor: color });
+    setMatDebug(matRef.current.debugFit(img));
+  }
+
+  async function saveDiagnostics() {
+    setDiag({ msg: 'Building diagnostics…' });
+    try {
+      const frame = grabFrame();
+      const mat = matRef.current;
+      const dbg = frame && mat.cv ? mat.debugFit(frame) : mat.lastDebug;
+      const { file } = await buildDiagnostics({
+        engine: engineRef.current?.debug ?? null,
+        probeText: probeRef.current?.textContent ?? '',
+        settings: settingsRef.current,
+        mat: mat.status,
+        matDebug: dbg,
+        frame,
+        track: streamRef.current?.getVideoTracks()[0] ?? null,
+      });
+      await deliver(file);
+    } catch (e) {
+      setDiag({ msg: `Diagnostics failed: ${e instanceof Error ? e.message : String(e)}` });
+    }
+  }
+
+  async function deliver(file: File) {
+    const how = await shareOrDownload(file);
+    if (how === 'needs-tap') setDiag({ msg: 'Diagnostics ready.', file });
+    else setDiag({ msg: how === 'shared' ? `Shared ${file.name}` : how === 'downloaded' ? `Saved ${file.name}` : 'Share cancelled.', file: how === 'cancelled' ? file : undefined });
+    (window as unknown as { __swingcamDiag?: string }).__swingcamDiag = how;
+  }
 
   function setSettings(patch: Partial<Settings>) {
     const next = { ...settingsRef.current, ...patch };
@@ -60,7 +143,8 @@ export default function App() {
     setSettingsState(next);
     saveSettings(next);
     const ps = pipelineSettings();
-    matRef.current.configure(ps.matWidthCm, ps.matDepthCm, ps.ballLineCm, ps.manualCorners);
+    matRef.current.configure(ps.matWidthCm, ps.matDepthCm, ps.ballLineCm, ps.manualCorners, ps.matColor);
+    if (patch.manualCorners) setMatStatus({ ...matRef.current.status });
     if (patch.handedness && !demoRef.current) sessionRef.current?.setHandedness(next.handedness);
   }
 
@@ -104,6 +188,9 @@ export default function App() {
     unlockAudio();
     demoRef.current = asDemo;
     setDemo(asDemo);
+    // iOS WebKit: a play() inside the tap marks the element as started by the user, so the
+    // camera stream set a moment later may play (the empty element's play() itself just fails)
+    videoRef.current?.play().catch(() => {});
     try {
       const params = new URLSearchParams(location.search);
       const clip = params.get('clip') ?? (asDemo ? demoClipUrl(videoRef.current!) : null);
@@ -137,7 +224,7 @@ export default function App() {
       engineRef.current = eng;
       const mat = matRef.current;
       const s = pipelineSettings();
-      mat.configure(s.matWidthCm, s.matDepthCm, s.ballLineCm, s.manualCorners);
+      mat.configure(s.matWidthCm, s.matDepthCm, s.ballLineCm, s.manualCorners, s.matColor);
       mat.onChange = (st) => {
         setMatStatus({ ...st });
         (eng.debug as unknown as { mat: unknown }).mat = st.fit ? { corners: st.fit.corners, source: st.source, warning: st.warning, pxPerCm: st.fit.pxPerCm, fitMs: st.fitMs } : null;
@@ -166,7 +253,7 @@ export default function App() {
       });
       await eng.start();
       // OpenCV.js (13 MB) loads in the background; the mat is fitted once it is ready
-      mat.init().catch((e) => setError(String(e)));
+      mat.init().then(() => setCvReady(true), (e) => setError(String(e)));
       setStatus('live');
       document.body.dataset.ready = '1';
     } catch (e) {
@@ -237,6 +324,7 @@ export default function App() {
         {/* rendered (not display:none) and muted + playsInline + autoPlay: iOS WebKit only delivers frames to a playing, rendered inline video */}
         <video ref={videoRef} className="absolute inset-0 w-full h-full object-contain" playsInline muted autoPlay />
         <canvas ref={overlayRef} className="absolute inset-0 w-full h-full object-contain pointer-events-none" />
+        {matDebugOpen && <MatDebugOverlay debug={matDebug} w={videoSize.w} h={videoSize.h} learning={learning} onTap={learnAt} />}
         {editMat && corners && (
           <MatEditor w={videoSize.w} h={videoSize.h} corners={corners} onChange={(c) => setSettings({ manualCorners: { w: videoSize.w, h: videoSize.h, corners: c } })} />
         )}
@@ -248,9 +336,17 @@ export default function App() {
           READY
         </div>
         {status === 'live' && (
-          <button data-testid="mat-button" className="px-3 py-1 rounded-full bg-white/15 text-sm" onClick={() => setEditMat(!editMat)}>
-            Mat {matStatus?.source === 'manual' ? '(manual)' : matStatus?.fit ? '✓' : '?'}
-          </button>
+          <>
+            <button data-testid="mat-button" className="px-3 py-1 rounded-full bg-white/15 text-sm" onClick={() => setEditMat(!editMat)}>
+              Mat {matStatus?.source === 'manual' ? '(manual)' : matStatus?.fit ? '✓' : '?'}
+            </button>
+            <button data-testid="reset-mat" className="px-3 py-1 rounded-full bg-amber-400 text-black text-sm font-semibold" onClick={resetMat}>
+              Reset mat
+            </button>
+            <button data-testid="mat-debug-button" className={`px-3 py-1 rounded-full text-sm ${matDebugOpen ? 'bg-sky-500 text-black' : 'bg-white/15'}`} onClick={() => { setMatDebugOpen(!matDebugOpen); setLearning(false); }}>
+              Mat debug
+            </button>
+          </>
         )}
         <button data-testid="history-button" className="px-3 py-1 rounded-full bg-white/15 text-sm" onClick={() => setSide(side === 'history' ? null : 'history')}>History</button>
         <button data-testid="settings-button" className="px-3 py-1 rounded-full bg-white/15 text-sm" onClick={() => setSide(side === 'settings' ? null : 'settings')}>Settings</button>
@@ -270,34 +366,72 @@ export default function App() {
         </div>
       </div>
       {demo && status === 'live' && (
-        <div data-testid="demo-banner" className="absolute top-14 left-3 max-w-xs px-3 py-1 rounded-lg bg-fuchsia-600/90 text-xs">
+        <div data-testid="demo-banner" className="absolute bottom-24 left-3 max-w-xs px-3 py-1 rounded-lg bg-fuchsia-600/90 text-xs">
           Demo: a rendered, synthetic golfer and mat run through the full pipeline (pose, swing timing, mat, divot, flight). Not a real
           swing; these shots are not saved.{' '}
           <button className="underline" onClick={() => location.reload()}>Use my camera</button>
         </div>
       )}
-      {matStatus?.warning && (
-        <div data-testid="mat-warning" className="absolute top-14 left-3 max-w-sm px-3 py-1 rounded-lg bg-amber-500/90 text-black text-xs">
-          {matStatus.warning}
+      {(matStatus?.warning || matStatus?.notice) && !matDebugOpen && (
+        <div className="absolute top-14 portrait:top-[13rem] left-3 max-w-sm space-y-1">
+          {matStatus.warning && (
+            <div data-testid="mat-warning" className="flex items-center gap-2 px-3 py-1 rounded-lg bg-amber-500/90 text-black text-xs">
+              <span className="flex-1">{matStatus.warning}</span>
+              {(matStatus.offerReset || !matStatus.fit) && (
+                <button data-testid="mat-warning-reset" className="px-2 py-0.5 rounded bg-black/80 text-white font-semibold" onClick={resetMat}>Reset mat</button>
+              )}
+            </div>
+          )}
+          {matStatus.notice && (
+            <div data-testid="mat-notice" className={`px-3 py-1 rounded-lg text-xs ${matStatus.fit ? 'bg-emerald-600/90' : 'bg-red-600/90'}`}>{matStatus.notice}</div>
+          )}
+        </div>
+      )}
+      {matDebugOpen && (
+        <div className="absolute left-3 top-14 portrait:top-[13rem] w-[min(46vw,460px)] portrait:w-auto portrait:right-3">
+          <MatDebugPanel
+            debug={matDebug}
+            learning={learning}
+            cvReady={cvReady}
+            onLearn={() => setLearning(!learning)}
+            onCorners={() => { setMatDebugOpen(false); setEditMat(true); }}
+            onReset={resetMat}
+            onSave={saveDiagnostics}
+            onClose={() => { setMatDebugOpen(false); setLearning(false); }}
+          />
+        </div>
+      )}
+      {diag && (
+        <div data-testid="diag-status" className="absolute bottom-16 left-1/2 -translate-x-1/2 flex items-center gap-2 px-3 py-2 rounded-xl bg-neutral-900/95 text-xs">
+          <span>{diag.msg}</span>
+          {diag.file && <button className="px-2 py-0.5 rounded bg-emerald-500 text-black font-semibold" onClick={() => deliver(diag.file!)}>Share file</button>}
+          <button className="px-2 py-0.5 rounded bg-white/10" onClick={() => setDiag(null)}>✕</button>
         </div>
       )}
       {editMat && (
         <div className="absolute left-1/2 -translate-x-1/2 top-14 flex gap-2">
           <button className="px-4 py-2 rounded-xl bg-emerald-500 text-black font-semibold" onClick={() => setEditMat(false)}>Done</button>
-          <button className="px-4 py-2 rounded-xl bg-white/15" onClick={() => { setSettings({ manualCorners: null }); setEditMat(false); }}>Reset to auto</button>
+          <button className="px-4 py-2 rounded-xl bg-white/15" onClick={resetMat}>Reset to auto</button>
         </div>
       )}
 
       <div
         ref={probeRef}
         data-testid="probe"
-        className="absolute top-3 right-3 max-w-52 portrait:max-w-none portrait:top-24 portrait:left-3 px-2 py-1 rounded bg-black/60 font-mono text-xs"
+        className="absolute top-3 right-3 max-w-[23rem] portrait:max-w-none portrait:top-24 portrait:left-3 px-2 py-1 rounded bg-black/60 font-mono text-[11px] leading-snug whitespace-pre-line"
         onClick={() => engineRef.current?.resume()}
       >
-        camera off · fps —
+        {versionLabel()}
+        {'\n'}camera off · fps —
       </div>
+      {updateStatus.startsWith('new version') && (
+        <div data-testid="update-banner" className="absolute top-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 px-3 py-1.5 rounded-full bg-sky-500 text-black text-sm font-semibold">
+          {updateStatus === 'new version, reloading' ? 'New version, reloading…' : 'New version'}
+          {updateStatus === 'new version, reload' && <button className="px-2 rounded-full bg-black/80 text-white" onClick={() => location.reload()}>Reload</button>}
+        </div>
+      )}
       {status === 'live' && videoSize.h > videoSize.w && (
-        <div data-testid="portrait-note" className="absolute left-3 right-3 portrait:top-40 top-24 mx-auto max-w-md px-3 py-1 rounded-lg bg-sky-600/90 text-xs">
+        <div data-testid="portrait-note" className="absolute left-3 right-3 portrait:top-[9.5rem] top-24 mx-auto max-w-md px-3 py-1 rounded-lg bg-sky-600/90 text-xs">
           Portrait camera ({videoSize.w}×{videoSize.h}). This works, but the intended setup is the iPad in landscape, face-on, 2 to 2.5 m away.
         </div>
       )}
@@ -329,7 +463,14 @@ export default function App() {
       )}
       {side === 'settings' && (
         <div className="absolute right-3 top-12 w-[min(40vw,420px)] portrait:w-auto portrait:left-3 max-h-[calc(100%-4rem)] overflow-y-auto">
-          <SettingsView s={settings} set={setSettings} onClose={() => setSide(null)} />
+          <SettingsView
+            s={settings}
+            set={setSettings}
+            onClose={() => setSide(null)}
+            onMatDebug={status === 'live' ? () => { setSide(null); setMatDebugOpen(true); } : undefined}
+            onSaveDiagnostics={saveDiagnostics}
+            updateStatus={updateStatus}
+          />
         </div>
       )}
 
@@ -360,6 +501,7 @@ export default function App() {
               </button>
             )}
             {status === 'error' && <p className="text-red-400 text-sm">{error}</p>}
+            <p data-testid="start-version" className="text-[11px] text-neutral-500 font-mono">{versionLabel()}{updateStatus ? ` · ${updateStatus}` : ''}</p>
           </div>
         </div>
       )}

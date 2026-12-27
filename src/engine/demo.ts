@@ -11,6 +11,7 @@ export const DEMO_SETTINGS: Partial<Settings> = {
   matDepthCm: DEFAULTS.matDepthCm,
   ballLineCm: DEFAULTS.ballLineCm,
   manualCorners: null,
+  matColor: DEFAULTS.matColor,
   calibration: {},
 };
 

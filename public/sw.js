@@ -1,5 +1,8 @@
 // swingcam service worker: precache everything on install (app shell, pose model, MediaPipe
-// and OpenCV WASM), then serve cache-first, so the app works offline after the first load.
+// and OpenCV WASM), so the app works offline after the first load. Pages are network-first
+// (3 s timeout, then the cache), so a new build's index.html arrives as soon as it is deployed;
+// everything else is cache-first. A new worker takes over at once (skipWaiting + clients.claim)
+// and src/pwa/update.ts reloads the page once when that happens.
 // The build writes the file list and version below (vite.config.ts, swingcam-precache).
 const VERSION = '__VERSION__';
 const PRECACHE = __PRECACHE__;
@@ -33,6 +36,15 @@ self.addEventListener('fetch', (e) => {
     (async () => {
       const cache = await caches.open(CACHE);
       if (req.mode === 'navigate') {
+        try {
+          const res = await Promise.race([
+            fetch(req, { cache: 'no-store' }),
+            new Promise((_, j) => setTimeout(() => j(new Error('timeout')), 3000)),
+          ]);
+          if (res.ok) return res;
+        } catch {
+          /* offline or slow: the cached page */
+        }
         const hit = (await cache.match(req, { ignoreSearch: true, ignoreVary: true })) || (await cache.match('./', { ignoreVary: true }));
         if (hit) return hit;
       } else {
@@ -50,4 +62,8 @@ self.addEventListener('fetch', (e) => {
       }
     })(),
   );
+});
+
+self.addEventListener('message', (e) => {
+  if (e.data === 'SKIP_WAITING') self.skipWaiting();
 });

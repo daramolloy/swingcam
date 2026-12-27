@@ -6,3 +6,4 @@ playwright-report/
 public/mediapipe/
 public/vendor/
 *.log
+__pycache__/

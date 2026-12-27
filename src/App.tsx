@@ -270,7 +270,7 @@ export default function App() {
         </div>
       </div>
       {demo && status === 'live' && (
-        <div data-testid="demo-banner" className="absolute bottom-20 left-1/2 -translate-x-1/2 max-w-md px-3 py-1 rounded-lg bg-fuchsia-600/90 text-xs text-center">
+        <div data-testid="demo-banner" className="absolute top-14 left-3 max-w-xs px-3 py-1 rounded-lg bg-fuchsia-600/90 text-xs">
           Demo: a rendered, synthetic golfer and mat run through the full pipeline (pose, swing timing, mat, divot, flight). Not a real
           swing; these shots are not saved.{' '}
           <button className="underline" onClick={() => location.reload()}>Use my camera</button>

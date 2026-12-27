@@ -15,6 +15,7 @@
     "test:unit": "vitest run",
     "test:relay": "python3 relay/test_relay.py",
     "relay": "python3 relay/swingcam_relay.py --app dist",
+    "demo-clip": "node scripts/make-demo-clip.mjs",
     "test:e2e": "npm run build && playwright test",
     "test": "vitest run && python3 relay/test_relay.py && npm run build && playwright test"
   },

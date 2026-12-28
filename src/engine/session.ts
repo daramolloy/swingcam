@@ -4,6 +4,7 @@
 import { FrameRing } from '../core/ringBuffer.ts';
 import { SwingStateMachine, type SwingEvent, type SwingState, type SwingTiming } from '../core/swingState.ts';
 import type { Engine, FrameCtx } from './engine.ts';
+import { LandmarkLog } from '../diag/sessionRecorder.ts';
 
 export const REPLAY_SECONDS = 2.0;
 /** Memory: the two replay rings are 2 x (seconds x fps + 1) canvases of REPLAY_WIDTH. They are sized
@@ -75,6 +76,8 @@ export class SwingSession {
   private hooks: SessionHooks;
   private engine: Engine;
   events: SwingEvent[] = [];
+  /** raw landmarks of the last seconds, for saving a shot as a session file */
+  readonly log = new LandmarkLog(8, 60);
   // preallocated trace ring (written every frame, read only when a shot is captured)
   private trT = new Float64Array(TRACE_N);
   private trX = new Float32Array(TRACE_N);
@@ -156,6 +159,7 @@ export class SwingSession {
       (this.machine.opts as { aspect: number }).aspect = f.w / f.h;
     }
     const lms = f.landmarks;
+    this.log.push(f.tS, f.raw === undefined ? lms : f.raw);
     this.live.push(f.tS, (slot) => {
       slot.canvas.getContext('2d')!.drawImage(f.video, 0, 0, slot.canvas.width, slot.canvas.height);
       slot.has = !!lms;

@@ -49,8 +49,11 @@ export function clubheadSpeedFromFrames(frames: GrayFrame[], before: Uint8Array,
     if (n < minPix) continue;
     points.push({ t: f.t, cm: applyH(Hi, { x: sx / n + 0.5, y: sy / n + 0.5 }) });
   }
-  // the pair of neighbouring sightings closest around the impact time (the head is fully in
-  // view there; at the band edges it is cut off and its centroid jumps)
+  // the approach pair: the two sightings that end at the one nearest the impact (the head is
+  // fully in view there; at the band edges it is cut off and its centroid jumps). Not the pair
+  // centred on impact: after the ball the head slows in the turf and turns up out of the target
+  // line, and pose smoothing moves the impact time by a fraction of a frame, which flipped the
+  // choice to the slow pair after impact.
   let best: number | null = null;
   let bestGap = Infinity;
   for (let i = 1; i < points.length; i++) {
@@ -58,7 +61,7 @@ export function clubheadSpeedFromFrames(frames: GrayFrame[], before: Uint8Array,
     if (dt <= 0 || dt > 0.07) continue;
     // along the target line only: off the ground, the head maps to a false depth on the mat plane
     const v = Math.abs(points[i].cm.x - points[i - 1].cm.x) / 100 / dt;
-    const gap = Math.abs((points[i].t + points[i - 1].t) / 2 - impactT);
+    const gap = Math.abs(points[i].t - impactT);
     if (v >= 3 && v <= 75 && gap < bestGap) {
       best = v;
       bestGap = gap;

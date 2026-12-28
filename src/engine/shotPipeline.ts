@@ -1,9 +1,10 @@
-// The one-shot pipeline, run once after FOLLOW_THROUGH: divot, clubhead speed, launch, flight.
-import { clubById } from '../core/clubs.ts';
-import { cmPerTorso } from '../core/scale.ts';
-import { modelShot, type ShotModel } from '../core/shot.ts';
+// The one-shot pipeline, run once after FOLLOW_THROUGH: the shot's inputs from the capture (stills,
+// replay frames around impact) into the pure analysis (src/engine/analyze.ts): divot, clubhead speed
+// (streak on the mat scale, head track, wrists), launch and flight; no-mat mode when chosen or when
+// the mat is not found.
+import type { ShotModel } from '../core/shot.ts';
 import { toGray, type GrayFrame } from '../core/speed.ts';
-import { chooseSpeed } from '../core/speedChoice.ts';
+import { analyzeShot, type Analysis } from './analyze.ts';
 import type { Settings } from '../store/settings.ts';
 import type { DivotResult } from '../vision/divot.ts';
 import type { MatController } from './matController.ts';
@@ -23,6 +24,8 @@ export type Shot = {
   model: ShotModel;
   speedSightings: number;
   handedness: 'right' | 'left';
+  /** everything the analysis found, with its mode (mat / no mat), speed method and badges */
+  analysis: Analysis;
 };
 
 function grayOfCanvas(c: HTMLCanvasElement): Uint8Array {
@@ -44,43 +47,47 @@ function downscaledGray(img: ImageData, w: number, h: number): Uint8Array {
 }
 
 export function processShot(n: number, c: ShotCapture, mat: MatController, s: Settings): Shot {
-  const club = clubById(s.club);
-  let divot: DivotResult | null = null;
-  try {
-    if (c.before && c.after) divot = mat.divot(c.before.image, c.after.image, s.handedness);
-  } catch (e) {
-    console.warn('divot analysis failed', e);
-  }
-  // clubhead track on the replay frames (downscaled) around impact, else the wrists, else a default
-  const fit = mat.status.fit;
+  // replay frames (downscaled) around impact, in grey, and the before still at their size
+  const fit = mat.enabled ? mat.status.fit : null;
   const items = c.replay.ring.items().filter((x) => Math.abs(x.t - c.timing.impactT) < 0.15);
   let frames: GrayFrame[] = [];
-  let before: Uint8Array | null = null;
-  let corners = null;
+  let beforeSmall: Uint8Array | null = null;
+  let frameScale = 1;
   if (fit && c.before && items.length >= 2) {
     const rw = items[0].slot.canvas.width, rh = items[0].slot.canvas.height;
-    const k = rw / c.before.image.width;
+    frameScale = rw / c.before.image.width;
     frames = items.map((x) => ({ t: x.t, gray: grayOfCanvas(x.slot.canvas), width: rw, height: rh }));
-    before = downscaledGray(c.before.image, rw, rh);
-    corners = fit.corners.map((p) => ({ x: p.x * k, y: p.y * k }));
+    beforeSmall = downscaledGray(c.before.image, rw, rh);
   }
-  const ch = chooseSpeed(club, frames, before, corners, fit, c.timing.impactT, c.timing.handSpeedPeak, s.heightCm);
-  const sightings = ch.clubhead?.sightings ?? 0;
-  const model = modelShot(club, ch.speedMps, ch.source, s.calibration[s.club] ?? 1, divot, s.handedness);
-  const k = cmPerTorso(s.heightCm);
+  const analysis = analyzeShot(
+    mat.cv,
+    { timing: c.timing, fit, before: c.before?.image ?? null, after: c.after?.image ?? null, frames, beforeSmall, frameScale, customMat: mat.customMat },
+    {
+      handedness: s.handedness,
+      heightCm: s.heightCm,
+      club: s.club,
+      ballLineCm: s.ballLineCm,
+      matWidthCm: s.matWidthCm,
+      matDepthCm: s.matDepthCm,
+      matMode: s.matMode ?? 'mat',
+      calibration: s.calibration[s.club] ?? 1,
+      exposureS: s.exposureS ?? null,
+    },
+  );
   return {
     n,
     at: Date.now(),
     capture: c,
-    tempo: c.timing.tempo,
-    backswingS: c.timing.backswingS,
-    downswingS: c.timing.downswingS,
-    swayHeadCm: c.timing.swayHead * k,
-    swayHipCm: c.timing.swayHip * k,
-    divot,
+    tempo: analysis.tempo,
+    backswingS: analysis.backswingS,
+    downswingS: analysis.downswingS,
+    swayHeadCm: analysis.swayHeadCm,
+    swayHipCm: analysis.swayHipCm,
+    divot: analysis.divot,
     ballLineCm: s.ballLineCm,
-    model,
-    speedSightings: sightings,
+    model: analysis.model,
+    speedSightings: frames.length,
     handedness: s.handedness,
+    analysis,
   };
 }

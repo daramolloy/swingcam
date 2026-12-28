@@ -12,6 +12,7 @@
     "build": "node scripts/copy-assets.mjs && tsc --noEmit -p . && vite build",
     "preview": "vite preview --port 5260 --strictPort",
     "fakecam": "node scripts/make-fake-camera.ts",
+    "regression:cases": "node --experimental-strip-types --no-warnings scripts/make-regression-cases.ts",
     "test:unit": "vitest run",
     "test:relay": "python3 relay/test_relay.py",
     "relay": "python3 relay/swingcam_relay.py --app dist",

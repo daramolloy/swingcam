@@ -1,0 +1,110 @@
+{
+  "format": "swingcam-session/1",
+  "createdAt": "2026-12-27T00:00:00.000Z",
+  "source": "synthetic",
+  "note": "trail wrist hidden behind the lead arm from the top through impact",
+  "settings": {
+    "handedness": "right",
+    "heightCm": 175,
+    "club": "7i",
+    "ballLineCm": 30,
+    "matWidthCm": 60,
+    "matDepthCm": 30,
+    "matMode": "mat",
+    "calibration": 1,
+    "exposureS": null
+  },
+  "aspect": 1.7777777777777777,
+  "customMat": null,
+  "manualCorners": null,
+  "synthetic": {
+    "width": 640,
+    "height": 360,
+    "fps": 60,
+    "divot": {
+      "cx": 34,
+      "cy": 14,
+      "length": 11,
+      "width": 3.5,
+      "angleDeg": 4
+    },
+    "sweep": {
+      "speedMps": 32,
+      "exposureS": 0.016666666666666666
+    },
+    "pose": {
+      "hideTrailWrist": [
+        3,
+        3.6
+      ]
+    }
+  },
+  "expected": {
+    "impactFound": {
+      "equals": true
+    },
+    "handedness": {
+      "equals": "right"
+    },
+    "mode": {
+      "equals": "mat"
+    },
+    "matFound": {
+      "equals": true
+    },
+    "tempo": {
+      "value": 3,
+      "tol": 0.4
+    },
+    "backswingS": {
+      "value": 0.8999999999999999,
+      "tol": 0.1
+    },
+    "downswingS": {
+      "value": 0.2999999999999998,
+      "tol": 0.05
+    },
+    "swayHeadCm": {
+      "value": 0,
+      "tol": 3
+    },
+    "swayHipCm": {
+      "value": 0,
+      "tol": 3
+    },
+    "handSpeedMps": {
+      "value": 10.06,
+      "tol": 2.01
+    },
+    "clubSpeedMps": {
+      "value": 31.68,
+      "tol": 3.8
+    },
+    "speedSource": {
+      "equals": "clubhead"
+    },
+    "carryM": {
+      "value": 115.9,
+      "tol": 34.8
+    },
+    "pxPerCm": {
+      "value": 4.993,
+      "tol": 0.15
+    },
+    "divotFound": {
+      "equals": true
+    },
+    "lowPointCm": {
+      "value": 4,
+      "tol": 0.8
+    },
+    "pathDeg": {
+      "value": 4,
+      "tol": 2.5
+    },
+    "divotLengthCm": {
+      "value": 11,
+      "tol": 1.5
+    }
+  }
+}

@@ -10,6 +10,7 @@
 import { FrameClock, type FrameSource } from '../camera/frameClock.ts';
 import { DelegateChooser, type ChooserMode } from '../pose/delegateChooser.ts';
 import { createPose, createStubPose, type Landmark, type PoseRunner } from '../pose/pose.ts';
+import { PoseFilter } from '../pose/poseFilter.ts';
 import { APP_VERSION, versionLabel } from '../version.ts';
 import { readBarcode } from './barcode.ts';
 import type { DeviceCaps, Profile } from '../device/caps.ts';
@@ -24,7 +25,8 @@ export type EngineDom = {
   badge: HTMLElement;
 };
 
-export type FrameCtx = { tS: number; landmarks: Landmark[] | null; video: HTMLVideoElement; w: number; h: number };
+/** landmarks: after the pose filter; raw: straight from the landmarker (the session recorder keeps these) */
+export type FrameCtx = { tS: number; landmarks: Landmark[] | null; raw?: Landmark[] | null; video: HTMLVideoElement; w: number; h: number };
 export type FrameHook = (f: FrameCtx) => void;
 
 export type DebugInfo = {
@@ -76,6 +78,8 @@ export class Engine {
   /** Replaces pose detection (tests); returns landmarks for the current frame. */
   poseOverride: ((video: HTMLVideoElement) => Landmark[] | null) | null = null;
   lastLandmarks: Landmark[] | null = null;
+  /** pose robustness filter between the landmarker and the hooks (swing machine, skeleton) */
+  readonly poseFilter = new PoseFilter();
   settingsFps = 0;
   /** ?trace=1 (tests): per-frame clip index and hand position. */
   trace: { i: number; t: number; hx: number; hy: number }[] | null = null;
@@ -337,6 +341,9 @@ export class Engine {
     this.lastLandmarks = lms;
     d.pose.frames++;
     if (lms) d.pose.detected++;
+    // confidence gating, short-occlusion hold, hidden-wrist fill, glitch reject, One-Euro smoothing
+    const raw = lms;
+    lms = this.poseFilter.update(nowMs / 1000, lms);
     if (overlay.width !== w || overlay.height !== h) {
       overlay.width = w;
       overlay.height = h;
@@ -344,7 +351,7 @@ export class Engine {
     const ctx = overlay.getContext('2d')!;
     ctx.clearRect(0, 0, w, h);
     drawSkeleton(ctx, lms, w, h);
-    const f: FrameCtx = { tS: nowMs / 1000, landmarks: lms, video, w, h };
+    const f: FrameCtx = { tS: nowMs / 1000, landmarks: lms, raw, video, w, h };
     if (this.trace) this.trace.push({ i: readBarcode(video), t: f.tS, hx: lms ? (lms[15].x + lms[16].x) / 2 : NaN, hy: lms ? (lms[15].y + lms[16].y) / 2 : NaN });
     // one failing hook must not stall the loop or the others; the probe shows the error
     for (const hook of this.hooks) {

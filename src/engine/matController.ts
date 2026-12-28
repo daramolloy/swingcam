@@ -7,8 +7,11 @@ import { analyzeDivot, type DivotResult } from '../vision/divot.ts';
 import { DEFAULT_MAT_COLOR, type MatColor } from '../vision/matColor.ts';
 import { fitFromCorners, fitMatDebug, matShiftCm, type FitDebug, type ImageLike, type MatFit } from '../vision/matFit.ts';
 import { DEFAULT_MAT, withSize, type MatProfile } from '../vision/matProfile.ts';
+import { canonicalize, learnMatColors, type CustomMat } from '../vision/customMat.ts';
+import { fitMatRobust } from '../vision/illumination.ts';
 
 export const MOVE_WARN_CM = 3;
+const VARIANTS = ['raw', 'flat', 'flat+wb'] as const;
 
 export type MatStatus = {
   fit: MatFit | null;
@@ -36,12 +39,32 @@ export class MatController {
   manual: { w: number; h: number; corners: Pt[] } | null = null;
   ballLineCm = 30;
   onChange: ((s: MatStatus) => void) | null = null;
+  /** custom mat colour learned from a tap; null = the default green-and-white mat */
+  customMat: CustomMat | null = null;
+
+  /** frame as the default mat would look (identity for the default mat) */
+  private prep = (img: ImageLike): ImageLike => (this.customMat ? canonicalize(img, this.customMat) : img);
+
+  /** Learn a custom mat colour from a tap (image px) and re-fit. Returns false if the tap was unusable. */
+  learnFromTap(img: ImageLike, x: number, y: number): boolean {
+    const m = learnMatColors(img, x, y);
+    if (!m) return false;
+    this.customMat = m;
+    this.refit(img);
+    return true;
+  }
 
   async init() {
     this.cv ??= await loadCv();
   }
 
-  configure(widthCm: number, depthCm: number, ballLineCm: number, manual: MatController['manual'], color: MatColor = this.color) {
+  /** false in no-mat mode: no fitting, no divot */
+  enabled = true;
+  private searchTurn = 0;
+
+  configure(widthCm: number, depthCm: number, ballLineCm: number, manual: MatController['manual'], matMode: 'mat' | 'noMat' = 'mat', customMat: CustomMat | null = null, color: MatColor = this.color) {
+    this.enabled = matMode === 'mat';
+    this.customMat = customMat;
     this.profile = withSize(DEFAULT_MAT, widthCm, depthCm);
     this.color = color;
     this.ballLineCm = ballLineCm;
@@ -79,12 +102,20 @@ export class MatController {
     return st;
   }
 
-  /** Re-fit from a full-resolution frame (at ADDRESS, or on request). */
-  refit(img: ImageLike): MatStatus {
-    if (!this.cv) return this.status;
+  /** Re-fit from a full-resolution frame (at ADDRESS, or on request). `search`: the periodic
+   *  look for a missing mat from the frame loop: one variant per call (raw, flattened,
+   *  white-balanced in turn) so a frame never pays for all three. */
+  refit(img: ImageLike, search = false): MatStatus {
+    if (!this.cv || !this.enabled) return this.status;
     const t0 = performance.now();
-    const dbg = this.debugFit(img)!;
-    const auto = dbg.fit;
+    // raw, illumination-flattened and white-balanced variants; the cleanest fit wins (the colour
+    // fit of each variant runs with its debug intermediates; lastDebug is the last one tried)
+    const only = search ? VARIANTS[this.searchTurn++ % VARIANTS.length] : undefined;
+    let dbg: FitDebug = { reason: '' } as FitDebug;
+    const fit = (cv: CV, im: ImageLike, p: MatProfile) => (dbg = this.lastDebug = fitMatDebug(cv, im, p, this.color)).fit;
+    const robust = fitMatRobust(this.cv, img, this.profile, { prep: this.prep, only, fit });
+    const auto = robust.fit;
+    if (auto) dbg.reason = '';
     const ms = performance.now() - t0;
     const prev = this.status.fit;
     if (this.manual && this.manual.w === img.width && this.manual.h === img.height) {
@@ -107,7 +138,7 @@ export class MatController {
   divot(before: ImageLike, after: ImageLike, handedness: 'right' | 'left', wristCueDeg = 0): DivotResult | null {
     const fit = this.status.fit;
     if (!this.cv || !fit) return null;
-    return analyzeDivot(this.cv, before, after, fit, this.profile, { ballLineCm: this.ballLineCm, handedness, wristCueDeg });
+    return analyzeDivot(this.cv, this.prep(before), this.prep(after), fit, this.profile, { ballLineCm: this.ballLineCm, handedness, wristCueDeg });
   }
 
   /** Mat outline and ball line on the (unmirrored) overlay. */

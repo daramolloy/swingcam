@@ -4,13 +4,14 @@ import type { Settings } from '../store/settings.ts';
 import { DEFAULT_MAT_COLOR, type MatColor } from '../vision/matColor.ts';
 import { versionLabel } from '../version.ts';
 
-export function SettingsView({ s, set, onClose, onMatDebug, onSaveDiagnostics, updateStatus }: {
+export function SettingsView({ s, set, onClose, onMatDebug, onSaveDiagnostics, updateStatus, onSaveSession }: {
   s: Settings;
   set: (p: Partial<Settings>) => void;
   onClose: () => void;
   onMatDebug?: () => void;
   onSaveDiagnostics?: () => void;
   updateStatus?: string;
+  onSaveSession?: () => void;
 }) {
   const mc = s.matColor;
   const setMc = (p: Partial<MatColor>) => set({ matColor: { ...mc, ...p } });
@@ -40,6 +41,19 @@ export function SettingsView({ s, set, onClose, onMatDebug, onSaveDiagnostics, u
       </Row>
       <Row label={`Ball line ${s.ballLineCm.toFixed(0)} cm along the mat${s.ballLineCm === s.matWidthCm / 2 ? ' (centre)' : ''}`}>
         <input type="range" min={0} max={s.matWidthCm} step={0.5} value={s.ballLineCm} onChange={(e) => set({ ballLineCm: Number(e.target.value) })} className="w-full" />
+      </Row>
+      <Row label="Mat">
+        <Seg value={s.matMode} options={[['mat', 'Divot mat'], ['noMat', 'No mat']]} onChange={(v) => set({ matMode: v })} />
+        {s.matMode === 'noMat' && <p className="text-xs text-neutral-400 mt-1">Tempo, sway, hand and club speed from the wrists and a modelled flight; low point and path need the mat.</p>}
+      </Row>
+      <Row label="Custom mat colour">
+        <div className="flex gap-2 items-center text-xs">
+          <span className="text-neutral-400">{s.customMat ? 'Custom (learned from a tap)' : 'Green-and-white (default). Tap the mat in the Mat editor to learn another colour.'}</span>
+          {s.customMat && <button className="px-2 py-0.5 rounded bg-white/15" onClick={() => set({ customMat: null })}>Use default</button>}
+        </div>
+      </Row>
+      <Row label="Camera shutter (streak speed)">
+        <Seg value={s.exposureS === null ? 'auto' : String(Math.round(1 / s.exposureS))} options={[['auto', 'Frame time'], ['120', '1/120 s'], ['250', '1/250 s']]} onChange={(v) => set({ exposureS: v === 'auto' ? null : 1 / Number(v) })} />
       </Row>
       <Row label={`Mat colour: hue ${mc.hueMin}–${mc.hueMax}°`}>
         <div data-testid="mat-color" className="grid grid-cols-[6.5rem_1fr_2.8rem] gap-x-2 gap-y-1 items-center text-xs">
@@ -74,6 +88,11 @@ export function SettingsView({ s, set, onClose, onMatDebug, onSaveDiagnostics, u
           )}
         </div>
       </Row>
+      {onSaveSession && (
+        <Row label="Session file">
+          <button data-testid="save-session" className="px-2 py-1 rounded bg-white/15 text-xs" onClick={onSaveSession}>Save the last swing (frames + analysis)</button>
+        </Row>
+      )}
       <Row label="Version">
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span data-testid="settings-version" className="font-mono">{versionLabel()}</span>

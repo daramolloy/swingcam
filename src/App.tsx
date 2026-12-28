@@ -8,6 +8,9 @@ import { Engine } from './engine/engine.ts';
 import { chime, unlockAudio } from './engine/chime.ts';
 import { MatController, type MatStatus } from './engine/matController.ts';
 import { processShot, type Shot } from './engine/shotPipeline.ts';
+import { buildSession, canvasImage, download, sessionFileBlob } from './diag/sessionRecorder.ts';
+import { summarizeShot, type Summary } from './diag/sessionFile.ts';
+import type { SessionData } from './engine/analyze.ts';
 import { SwingSession, type ShotCapture } from './engine/session.ts';
 import { addShot } from './store/history.ts';
 import { loadSettings, saveSettings, type Settings } from './store/settings.ts';
@@ -43,6 +46,7 @@ export default function App() {
   const engineRef = useRef<Engine | null>(null);
   const sessionRef = useRef<SwingSession | null>(null);
   const matRef = useRef<MatController>(new MatController());
+  const lastSessionRef = useRef<{ data: SessionData; summary: Summary } | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const shotsRef = useRef(0);
   const [settings, setSettingsState] = useState<Settings>(loadSettings);
@@ -188,7 +192,7 @@ export default function App() {
     setSettingsState(next);
     saveSettings(next);
     const ps = pipelineSettings();
-    matRef.current.configure(ps.matWidthCm, ps.matDepthCm, ps.ballLineCm, ps.manualCorners, ps.matColor);
+    matRef.current.configure(ps.matWidthCm, ps.matDepthCm, ps.ballLineCm, ps.manualCorners, ps.matMode, ps.customMat, ps.matColor);
     if (patch.manualCorners) setMatStatus({ ...matRef.current.status });
     if (patch.handedness && !demoRef.current) sessionRef.current?.setHandedness(next.handedness);
   }
@@ -206,6 +210,16 @@ export default function App() {
         } catch (e) {
           console.warn('gspro', e);
         }
+      }
+      // keep the shot as a session file the user can save (regression tests from real swings)
+      try {
+        const st = pipelineSettings(), ses = sessionRef.current, m = matRef.current;
+        if (ses && c.before) {
+          const data = buildSession(c, ses.log, { handedness: st.handedness, heightCm: st.heightCm, club: st.club, ballLineCm: st.ballLineCm, matWidthCm: st.matWidthCm, matDepthCm: st.matDepthCm, matMode: st.matMode, calibration: st.calibration[st.club] ?? 1, exposureS: st.exposureS }, c.before.image.width / c.before.image.height, m.customMat, m.status.source === 'manual' && m.status.fit ? m.status.fit.corners : null, canvasImage);
+          lastSessionRef.current = { data, summary: summarizeShot(s.analysis, m.status.fit?.pxPerCm ?? null) };
+        }
+      } catch (e) {
+        console.warn('session capture failed', e);
       }
       const dbg = engineRef.current!.debug as unknown as { shots: unknown[] };
       (dbg.shots ??= []).push(debugShot(s));
@@ -284,7 +298,7 @@ export default function App() {
       engineRef.current = eng;
       const mat = matRef.current;
       const s = pipelineSettings();
-      mat.configure(s.matWidthCm, s.matDepthCm, s.ballLineCm, s.manualCorners, s.matColor);
+      mat.configure(s.matWidthCm, s.matDepthCm, s.ballLineCm, s.manualCorners, s.matMode, s.customMat, s.matColor);
       mat.onChange = (st) => {
         setMatStatus({ ...st });
         (eng.debug as unknown as { mat: unknown }).mat = st.fit ? { corners: st.fit.corners, source: st.source, warning: st.warning, pxPerCm: st.fit.pxPerCm, fitMs: st.fitMs } : null;
@@ -308,9 +322,9 @@ export default function App() {
       // keep looking for the mat while it is not found
       let lastTry = 0;
       eng.onFrame((f) => {
-        if (mat.cv && !mat.status.fit && f.tS - lastTry > 2) {
+        if (mat.cv && mat.enabled && !mat.status.fit && f.tS - lastTry > 2) {
           lastTry = f.tS;
-          mat.refit(session.still(f.video, f.tS).image);
+          mat.refit(session.still(f.video, f.tS).image, true);
         }
       });
       await eng.start();
@@ -402,7 +416,13 @@ export default function App() {
         <canvas ref={overlayRef} className="absolute inset-0 w-full h-full object-contain pointer-events-none" />
         {matDebugOpen && <MatDebugOverlay debug={matDebug} w={videoSize.w} h={videoSize.h} learning={learning} onTap={learnAt} />}
         {editMat && corners && (
-          <MatEditor w={videoSize.w} h={videoSize.h} corners={corners} onChange={(c) => setSettings({ manualCorners: { w: videoSize.w, h: videoSize.h, corners: c } })} />
+          <MatEditor w={videoSize.w} h={videoSize.h} corners={corners} onChange={(c) => setSettings({ manualCorners: { w: videoSize.w, h: videoSize.h, corners: c } })}
+            onTap={(p) => {
+              // custom mat: learn the colour under the tap from the current frame
+              const ses = sessionRef.current, v = videoRef.current;
+              if (!ses || !v) return;
+              if (matRef.current.learnFromTap(ses.still(v, performance.now() / 1000).image, p.x, p.y)) setSettings({ customMat: matRef.current.customMat });
+            }} />
         )}
       </div>
 
@@ -554,6 +574,10 @@ export default function App() {
             onMatDebug={status === 'live' ? () => { setSide(null); setMatDebugOpen(true); } : undefined}
             onSaveDiagnostics={() => void saveDiagnostics()}
             updateStatus={updateStatus}
+            onSaveSession={() => {
+              const l = lastSessionRef.current;
+              if (l) download(sessionFileBlob(l.data, l.summary, 'app'));
+            }}
           />
         </div>
       )}
@@ -640,6 +664,9 @@ function debugShot(s: Shot) {
     club: s.model.club.id,
     speedSource: s.model.speedSource,
     speedSightings: s.speedSightings,
+    speedMethod: s.analysis.speedMethod,
+    streak: s.analysis.streak,
+    mode: s.analysis.mode,
     clubSpeedMps: s.model.launch.clubSpeedMps,
     launch: s.model.launch.launch,
     strike: s.model.launch.strike,

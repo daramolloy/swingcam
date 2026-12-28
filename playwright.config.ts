@@ -12,6 +12,9 @@ import { join } from 'node:path';
 //    because their Playwright builds have no fake capture file.
 // On a host without WebKit's system libraries and without sudo, scripts/webkit-libs.sh extracts
 // them into .cache/webkit-libs and writes a launcher that this config then uses.
+// Silent: Chromium runs with --mute-audio, Firefox with media.volume_scale 0, and WebKit (no such
+// switch) through the page fixture in tests/helpers/muted.ts. Keep it so: the chime and spoken
+// callouts otherwise play through the host's speakers.
 const fakecam = join(import.meta.dirname, '.cache', 'fakecam.y4m');
 const PORT = 5261;
 const DEVICES_SPEC = /v2-devices\.spec\.ts/;
@@ -31,7 +34,7 @@ const projects: PlaywrightTestProject[] = [
       browserName: 'chromium',
       permissions: ['camera'],
       launchOptions: {
-        args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-video-capture=${fakecam}`, '--autoplay-policy=no-user-gesture-required'],
+        args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-video-capture=${fakecam}`, '--autoplay-policy=no-user-gesture-required', '--mute-audio'],
       },
     },
   },
@@ -44,7 +47,7 @@ if (installed(() => webkit.executablePath())) {
   projects.push({ name: 'webkit', testMatch: DEVICES_SPEC, use: { ...devices['Desktop Safari'], viewport: { width: 1280, height: 800 }, launchOptions: local ? { executablePath: webkitLauncher } : {} } });
 }
 if (installed(() => firefox.executablePath())) {
-  projects.push({ name: 'firefox', testMatch: DEVICES_SPEC, use: { ...devices['Desktop Firefox'], viewport: { width: 1280, height: 800 } } });
+  projects.push({ name: 'firefox', testMatch: DEVICES_SPEC, use: { ...devices['Desktop Firefox'], viewport: { width: 1280, height: 800 }, launchOptions: { firefoxUserPrefs: { 'media.volume_scale': '0.0' } } } });
 }
 
 export default defineConfig({

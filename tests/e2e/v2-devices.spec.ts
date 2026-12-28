@@ -4,7 +4,7 @@
 // the constraint fallback chain, frames flowing and pose running per browser, the adaptive
 // quality reacting to a slowed pose call, pausing when hidden (battery), buffers sized by the
 // camera rate (memory), PWA service worker and install prompt.
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from '../helpers/muted.ts';
 import { join } from 'node:path';
 import { installFakeCamera, type FakeCamOptions } from '../helpers/fakeCamera.ts';
 

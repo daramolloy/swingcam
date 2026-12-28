@@ -1,11 +1,18 @@
 // Swing state machine on wrist geometry (pure, no DOM).
 //
-//   IDLE -> ADDRESS        hands near hip height and still for `addressHoldS` (snapshot the mat, chime)
+//   IDLE -> ADDRESS        a real address held for `addressHoldS`: body near the middle of the frame,
+//                          both wrists together near the hips, hands and feet still, hips not moving
+//                          and the body not growing or shrinking (walking in or towards the camera)
+//                          (snapshot the mat, chime)
 //   ADDRESS -> BACKSWING   hands rise clearly above the address position (takeaway time is back-tracked)
 //   BACKSWING -> DOWNSWING hands drop clearly below their highest point (top = refined minimum)
 //   DOWNSWING -> FOLLOW_THROUGH  hands sweep back through the address position (impact)
 //   FOLLOW_THROUGH -> PROCESS    `afterS` after impact, so the club has cleared the mat (after frame)
 //   PROCESS -> IDLE        finishProcessing()
+//
+// Not a swing (back to IDLE with a reason): a backswing outside backswingS, a downswing outside
+// downswingS, hands not back down in the address zone at impact, the hips moving faster than
+// walkSpeed or stepping more than stepT away from the address, or the golfer leaving the frame.
 //
 // Coordinates: X = x * aspect * side, Y = y (normalized image y, down). side = +1 for a
 // right-hander (target is image right in the unmirrored face-on frame), -1 for a left-hander,
@@ -51,11 +58,37 @@ export type SwingOptions = {
   afterS: number;
   stillSpeed: number;
   lostS: number;
+  /** where the golfer stands at address (normalized image x of the hip centre) and how far off it may be */
+  centreX: number;
+  centreTol: number;
+  /** most the wrists may be apart at address, torso units (1.0: arms hanging wide apart fail; the
+   *  low-resolution synthetic pose in tests/unit/pipeline.test.ts has its wrists 0.9 apart) */
+  handsApartT: number;
+  /** most the hips may move during the address hold, torso units */
+  hipHoldT: number;
+  /** most the body size may change during the address hold (walking towards the camera), fraction */
+  scaleHold: number;
+  /** [min, max] seconds takeaway to top and top to impact */
+  backswingS: [number, number];
+  downswingS: [number, number];
+  /** hip-centre speed (torso units / s) that means walking, not swinging */
+  walkSpeed: number;
+  /** most the hips may end up from their address position during a swing, torso units */
+  stepT: number;
 };
 
-type Sample = { t: number; X: number; Y: number; noseX: number; hipX: number; leadX: number; leadY: number; shX: number; shY: number; lm: Lm[] };
+type Sample = {
+  t: number; X: number; Y: number; noseX: number; hipX: number; hipY: number; leadX: number; leadY: number; shX: number; shY: number;
+  /** hip centre, normalized image x */
+  hipImgX: number;
+  /** wrist separation (aspect-corrected normalized units) */
+  gap: number;
+  /** mean ankle position (NaN when the ankles are not visible) */
+  ankX: number; ankY: number;
+  lm: Lm[];
+};
 
-const NOSE = 0, LSH = 11, RSH = 12, LWR = 15, RWR = 16, LHIP = 23, RHIP = 24;
+const NOSE = 0, LSH = 11, RSH = 12, LWR = 15, RWR = 16, LHIP = 23, RHIP = 24, LANK = 27, RANK = 28;
 
 export class SwingStateMachine {
   state: SwingState = 'IDLE';
@@ -69,10 +102,19 @@ export class SwingStateMachine {
   private top: { t: number; Y: number; i: number } | null = null;
   private impact: { t: number; sample: Sample } | null = null;
   private timing: SwingTiming | null = null;
-  private stateSince = 0;
+  private hold: { hipX: number; hipY: number; T: number } | null = null;
+  /** what the machine is waiting for, in words (for the state badge) */
+  hint = 'step onto the mat';
+  /** why the last attempt went back to IDLE ('' when it did not) */
+  lastReason = '';
 
   constructor(opts: Partial<SwingOptions> = {}) {
-    this.opts = { aspect: 16 / 9, handedness: 'right', addressHoldS: 1.0, afterS: 0.5, stillSpeed: 0.6, lostS: 0.5, ...opts };
+    this.opts = {
+      aspect: 16 / 9, handedness: 'right', addressHoldS: 1.0, afterS: 0.5, stillSpeed: 0.6, lostS: 0.5,
+      centreX: 0.5, centreTol: 0.3, handsApartT: 1.0, hipHoldT: 0.12, scaleHold: 0.05,
+      backswingS: [0.5, 2.0], downswingS: [0.15, 0.6], walkSpeed: 1.8, stepT: 0.6,
+      ...opts,
+    };
   }
 
   get lastTiming() {
@@ -83,18 +125,29 @@ export class SwingStateMachine {
     if (this.state === 'PROCESS') this.reset(this.hist[this.hist.length - 1]?.t ?? 0);
   }
 
-  reset(t = 0) {
+  reset(_t = 0) {
     this.state = 'IDLE';
-    this.stateSince = t;
     this.stillSince = -1;
+    this.hold = null;
     this.addr = null;
     this.top = null;
     this.impact = null;
   }
 
+  /** Back to IDLE because this was not a swing (or the golfer walked off). */
+  private abort(t: number, reason: string, ev: SwingEvent[]) {
+    this.reset(t);
+    this.lastReason = reason;
+    ev.push({ type: 'idle', t, reason });
+  }
+
   private sample(t: number, lm: Lm[]): Sample | null {
     const v = (i: number) => (lm[i]?.visibility ?? 1) > 0.3;
     if (!v(LWR) || !v(RWR) || !v(LSH) || !v(RSH) || !v(LHIP) || !v(RHIP)) return null;
+    const hipImgX = (lm[LHIP].x + lm[RHIP].x) / 2;
+    // the golfer has left the frame (pose models keep guessing landmarks outside it)
+    if (hipImgX < 0 || hipImgX > 1 || lm[NOSE].x < 0 || lm[NOSE].x > 1) return null;
+    const ankles = v(LANK) && v(RANK) && lm[LANK] && lm[RANK];
     const side = this.opts.handedness === 'right' ? 1 : -1;
     const X = (x: number) => x * this.opts.aspect * side;
     const lead = this.opts.handedness === 'right' ? LWR : RWR;
@@ -103,7 +156,12 @@ export class SwingStateMachine {
       X: X((lm[LWR].x + lm[RWR].x) / 2),
       Y: (lm[LWR].y + lm[RWR].y) / 2,
       noseX: X(lm[NOSE].x),
-      hipX: X((lm[LHIP].x + lm[RHIP].x) / 2),
+      hipX: X(hipImgX),
+      hipY: (lm[LHIP].y + lm[RHIP].y) / 2,
+      hipImgX,
+      gap: Math.hypot((lm[LWR].x - lm[RWR].x) * this.opts.aspect, lm[LWR].y - lm[RWR].y),
+      ankX: ankles ? X((lm[LANK].x + lm[RANK].x) / 2) : NaN,
+      ankY: ankles ? (lm[LANK].y + lm[RANK].y) / 2 : NaN,
       leadX: X(lm[lead].x),
       leadY: lm[lead].y,
       shX: X((lm[LSH].x + lm[RSH].x) / 2),
@@ -130,7 +188,7 @@ export class SwingStateMachine {
     return { X: X / n, Y: Y / n };
   }
 
-  private speed(win = 0.15) {
+  private speed(win = 0.15, x: (s: Sample) => number = (s) => s.X, y: (s: Sample) => number = (s) => s.Y) {
     const h = this.hist;
     const b = h[h.length - 1];
     let a = b;
@@ -139,7 +197,22 @@ export class SwingStateMachine {
       if (b.t - a.t >= win) break;
     }
     const dt = b.t - a.t;
-    return dt > 0 ? Math.hypot(b.X - a.X, b.Y - a.Y) / dt / (this.torso || 1) : 0;
+    const d = Math.hypot(x(b) - x(a), y(b) - y(a));
+    return dt > 0 && Number.isFinite(d) ? d / dt / (this.torso || 1) : 0;
+  }
+
+  private hipSpeed() {
+    return this.speed(0.1, (s) => s.hipX, (s) => s.hipY);
+  }
+
+  /** The first address condition that fails, in words, or '' when the golfer is at address. */
+  private addressProblem(s: Sample, Tn: number, inZone: boolean): string {
+    const o = this.opts;
+    if (Math.abs(s.hipImgX - o.centreX) > o.centreTol) return 'move to the middle of the mat';
+    if (s.gap > o.handsApartT * Tn) return 'hands together on the grip';
+    if (!inZone) return 'hands down at address';
+    if (this.speed() >= o.stillSpeed || this.hipSpeed() >= o.stillSpeed || this.speed(0.15, (x) => x.ankX, (x) => x.ankY) >= o.stillSpeed) return 'hold still';
+    return '';
   }
 
   update(t: number, lm: Lm[] | null): SwingEvent[] {
@@ -148,10 +221,8 @@ export class SwingStateMachine {
     if (!s) {
       if (this.lostSince < 0) this.lostSince = t;
       const active = this.state === 'ADDRESS' || this.state === 'BACKSWING' || this.state === 'DOWNSWING';
-      if (active && t - this.lostSince > this.opts.lostS) {
-        this.reset(t);
-        ev.push({ type: 'idle', t, reason: 'golfer lost' });
-      }
+      if (active && t - this.lostSince > this.opts.lostS) this.abort(t, 'golfer lost', ev);
+      if (this.state === 'IDLE') this.hint = 'step into view';
       if (this.state === 'FOLLOW_THROUGH') this.followThrough(t, ev);
       this.stillSince = -1;
       return ev;
@@ -170,16 +241,29 @@ export class SwingStateMachine {
         const inZone = s.Y > hipY - 0.35 * Tn && Math.abs(s.X - s.hipX) < 0.9 * Tn;
         const still = this.speed() < this.opts.stillSpeed;
         if (this.state === 'IDLE') {
-          if (inZone && still) {
-            if (this.stillSince < 0) this.stillSince = t;
+          const problem = this.addressProblem(s, Tn, inZone);
+          // the hold restarts when the hips drift or the body grows/shrinks (shuffling, walking in)
+          const h = this.hold;
+          const drift = h && (Math.hypot(s.hipX - h.hipX, s.hipY - h.hipY) / Tn > this.opts.hipHoldT || Math.abs(T / h.T - 1) > this.opts.scaleHold);
+          if (!problem && !drift) {
+            if (this.stillSince < 0) {
+              this.stillSince = t;
+              this.hold = { hipX: s.hipX, hipY: s.hipY, T };
+            }
+            this.hint = 'hold still at address';
             if (t - this.stillSince >= this.opts.addressHoldS) {
               const m = this.mean(0.3);
               this.addr = { X: m.X, Y: m.Y, t, sample: s };
               this.state = 'ADDRESS';
-              this.stateSince = t;
+              this.hint = 'swing when ready';
+              this.lastReason = '';
               ev.push({ type: 'address', t });
             }
-          } else this.stillSince = -1;
+          } else {
+            this.stillSince = -1;
+            this.hold = null;
+            this.hint = problem || 'hold still';
+          }
           break;
         }
         // ADDRESS
@@ -193,40 +277,54 @@ export class SwingStateMachine {
         }
         const rise = (a.Y - s.Y) / Tn;
         const disp = Math.hypot(s.X - a.X, s.Y - a.Y) / Tn;
-        if (rise > 0.25) {
+        if (this.moved(s, Tn)) {
+          this.abort(t, 'walked off the mat', ev);
+        } else if (rise > 0.25) {
           this.takeawayT = this.backtrackTakeaway(a);
           this.state = 'BACKSWING';
-          this.stateSince = t;
           this.top = { t: s.t, Y: s.Y, i: this.hist.length - 1 };
+          this.hint = 'swinging';
           ev.push({ type: 'takeaway', t: this.takeawayT, detectedAt: t });
         } else if (disp > 1.0 || !inZone) {
-          this.reset(t);
-          ev.push({ type: 'idle', t, reason: 'left address' });
+          this.abort(t, 'left address', ev);
         }
         break;
       }
       case 'BACKSWING': {
         const top = this.top!;
+        if (this.moved(s, Tn)) {
+          this.abort(t, 'walked off the mat', ev);
+          break;
+        }
         if (s.Y < top.Y) {
           top.Y = s.Y;
           top.t = s.t;
           top.i = this.hist.length - 1;
         }
+        const [bMin, bMax] = this.opts.backswingS;
         if ((s.Y - top.Y) / Tn > 0.5) {
           top.t = this.topTime(top.i, top.Y);
-          this.state = 'DOWNSWING';
-          this.stateSince = t;
-          ev.push({ type: 'top', t: top.t, detectedAt: t });
-        } else if (t - this.stateSince > 3) {
-          this.reset(t);
-          ev.push({ type: 'idle', t, reason: 'backswing timeout' });
+          const bs = top.t - this.takeawayT;
+          if (bs < bMin) this.abort(t, 'not a swing: backswing too quick', ev);
+          else if (bs > bMax) this.abort(t, 'not a swing: backswing too slow', ev);
+          else {
+            this.state = 'DOWNSWING';
+            ev.push({ type: 'top', t: top.t, detectedAt: t });
+          }
+        } else if (t - this.takeawayT > bMax + 0.5) {
+          this.abort(t, 'backswing timeout', ev);
         }
         break;
       }
       case 'DOWNSWING': {
         const a = this.addr!;
+        if (this.moved(s, Tn)) {
+          this.abort(t, 'walked off the mat', ev);
+          break;
+        }
         const prev = this.hist[this.hist.length - 2];
-        const low = s.Y > a.Y - 0.6 * Tn;
+        // the hands must come back down through the address zone (over the mat) at impact
+        const low = s.Y > a.Y - 0.4 * Tn;
         if (prev && low && prev.X < a.X && s.X >= a.X) {
           // hands sweep back through the address position: impact (linear interpolation)
           const k = (a.X - prev.X) / (s.X - prev.X || 1e-9);
@@ -236,9 +334,8 @@ export class SwingStateMachine {
           let iMax = this.hist.length - 1;
           for (let i = this.hist.length - 1; i >= 0 && this.hist[i].t >= this.top!.t; i--) if (this.hist[i].Y > this.hist[iMax].Y) iMax = i;
           this.setImpact(this.refineExtremum(iMax, 'Y'), s, t, ev);
-        } else if (t - this.stateSince > 1.0) {
-          this.reset(t);
-          ev.push({ type: 'idle', t, reason: 'downswing timeout' });
+        } else if (t - this.top!.t > this.opts.downswingS[1] + 0.3) {
+          this.abort(t, 'not a swing: downswing too slow', ev);
         }
         break;
       }
@@ -254,14 +351,25 @@ export class SwingStateMachine {
   private followThrough(t: number, ev: SwingEvent[]) {
     if (this.impact && t >= this.impact.t + this.opts.afterS) {
       this.state = 'PROCESS';
-      this.stateSince = t;
       ev.push({ type: 'after', t, timing: this.timing! });
     }
+  }
+
+  /** The hips are moving like walking, or have ended up off the address spot. */
+  private moved(s: Sample, Tn: number) {
+    const a = this.addr!.sample;
+    return this.hipSpeed() > this.opts.walkSpeed || Math.hypot(s.hipX - a.hipX, s.hipY - a.hipY) / Tn > this.opts.stepT;
   }
 
   private setImpact(tImpact: number, s: Sample, t: number, ev: SwingEvent[]) {
     const a = this.addr!;
     const Tn = this.torso;
+    const [dMin, dMax] = this.opts.downswingS;
+    const ds = tImpact - this.top!.t;
+    if (ds < dMin || ds > dMax) {
+      this.abort(t, ds < dMin ? 'not a swing: downswing too quick' : 'not a swing: downswing too slow', ev);
+      return;
+    }
     this.impact = { t: tImpact, sample: s };
     // sample nearest the impact time for sway
     let near = s;
@@ -300,7 +408,7 @@ export class SwingStateMachine {
       impactLandmarks: near.lm,
     };
     this.state = 'FOLLOW_THROUGH';
-    this.stateSince = t;
+    this.hint = 'measuring the shot';
     ev.push({ type: 'impact', t: tImpact, detectedAt: t, timing: this.timing });
     this.followThrough(t, ev);
   }

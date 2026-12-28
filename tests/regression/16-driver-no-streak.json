@@ -1,0 +1,89 @@
+{
+  "format": "swingcam-session/1",
+  "createdAt": "2026-12-27T00:00:00.000Z",
+  "source": "synthetic",
+  "note": "driver, no streak visible (club off the mat band): clubhead speed from the wrists",
+  "settings": {
+    "handedness": "right",
+    "heightCm": 175,
+    "club": "DR",
+    "ballLineCm": 30,
+    "matWidthCm": 60,
+    "matDepthCm": 30,
+    "matMode": "mat",
+    "calibration": 1,
+    "exposureS": null
+  },
+  "aspect": 1.7777777777777777,
+  "customMat": null,
+  "manualCorners": null,
+  "synthetic": {
+    "width": 640,
+    "height": 360,
+    "fps": 60,
+    "divot": null,
+    "sweep": null,
+    "settings": {
+      "club": "DR"
+    }
+  },
+  "expected": {
+    "impactFound": {
+      "equals": true
+    },
+    "handedness": {
+      "equals": "right"
+    },
+    "mode": {
+      "equals": "mat"
+    },
+    "matFound": {
+      "equals": true
+    },
+    "tempo": {
+      "value": 3,
+      "tol": 0.4
+    },
+    "backswingS": {
+      "value": 0.8999999999999999,
+      "tol": 0.1
+    },
+    "downswingS": {
+      "value": 0.2999999999999998,
+      "tol": 0.05
+    },
+    "swayHeadCm": {
+      "value": 0,
+      "tol": 3
+    },
+    "swayHipCm": {
+      "value": 0,
+      "tol": 3
+    },
+    "handSpeedMps": {
+      "value": 10.06,
+      "tol": 2.01
+    },
+    "clubSpeedMps": {
+      "value": 40.25,
+      "tol": 8.05
+    },
+    "speedSource": {
+      "equals": "wrist"
+    },
+    "carryM": {
+      "value": 178.3,
+      "tol": 71.3
+    },
+    "pxPerCm": {
+      "value": 4.993,
+      "tol": 0.15
+    },
+    "divotFound": {
+      "equals": false
+    },
+    "pathDeg": {
+      "equals": null
+    }
+  }
+}

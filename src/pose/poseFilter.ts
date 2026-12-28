@@ -2,9 +2,11 @@
 //
 // Per frame, for every landmark:
 //   1. Confidence gate: visibility below `minVisibility` counts as not seen.
-//   2. Glitch gate: a jump faster than `maxSpeed` (normalized image units per second, measured from
-//      the last accepted position) is a one-frame mis-detection and is not seen either, unless it
-//      persists for `glitchFrames` frames (then the joint really is there).
+//   2. Glitch gate: a jump away from where the joint was heading (filtered position plus velocity)
+//      faster than `maxSpeed` (normalized image units per second) is a one-frame mis-detection
+//      and is not seen either, unless it persists for `glitchFrames` frames (then the joint
+//      really is there). Hands peak near 3-5 units/s in a face-on frame; the prediction takes
+//      most of that out, so a real swing stays well inside the gate.
 //   3. Hidden wrist: in a golf grip the hands are together, so a wrist that is not seen while the
 //      other one is gets the other's position plus their last known offset.
 //   4. Short occlusion: a joint not seen for at most `holdS` keeps its last filtered position
@@ -28,7 +30,7 @@ export type PoseFilterOptions = {
   dCutoff: number;
 };
 
-export const DEFAULT_POSE_FILTER: PoseFilterOptions = { minVisibility: 0.5, holdS: 0.25, maxSpeed: 12, glitchFrames: 3, minCutoff: 1.2, beta: 12, dCutoff: 4 };
+export const DEFAULT_POSE_FILTER: PoseFilterOptions = { minVisibility: 0.5, holdS: 0.25, maxSpeed: 6, glitchFrames: 3, minCutoff: 1.2, beta: 12, dCutoff: 4 };
 
 /** Visibility given to a held joint and to a wrist filled from its partner (above the swing machine's 0.3 gate). */
 export const HELD_VIS = 0.4;
@@ -76,6 +78,7 @@ export class PoseFilter {
   update(t: number, lms: Landmark[] | null): Landmark[] | null {
     const o = this.opts;
     const dt = this.lastT >= 0 && t > this.lastT ? t - this.lastT : 1 / 60;
+    const prevT = this.lastT >= 0 ? this.lastT : t;
     this.lastT = t;
     const seen = new Uint8Array(N);
     const px = new Float64Array(N), py = new Float64Array(N);
@@ -83,8 +86,10 @@ export class PoseFilter {
       for (let i = 0; i < N && i < lms.length; i++) {
         const l = lms[i];
         if (!l || !((l.visibility ?? 1) >= o.minVisibility) || !Number.isFinite(l.x) || !Number.isFinite(l.y)) continue;
-        if (Number.isFinite(this.aT[i])) {
-          const v = Math.hypot(l.x - this.ax[i], l.y - this.ay[i]) / Math.max(dt, t - this.aT[i]);
+        if (Number.isFinite(this.aT[i]) && this.init[i]) {
+          // distance from where the joint was heading (filtered position + velocity), per second
+          const h = t - prevT;
+          const v = Math.hypot(l.x - (this.fx[i] + this.dx[i] * h), l.y - (this.fy[i] + this.dy[i] * h)) / Math.max(dt, t - this.aT[i]);
           if (v > o.maxSpeed && ++this.glitch[i] < o.glitchFrames) continue;
         }
         this.glitch[i] = 0;
@@ -156,10 +161,18 @@ export function inferHandedness(samples: { t: number; lm: { x: number; y: number
   if (ok.length < 5) return { handedness: 'right', confidence: 0 };
   const hand = (s: (typeof ok)[number]) => ({ x: (s.lm[LWR].x + s.lm[RWR].x) / 2, y: (s.lm[LWR].y + s.lm[RWR].y) / 2 });
   const torso = (s: (typeof ok)[number]) => Math.hypot((s.lm[LSH].x + s.lm[RSH].x - s.lm[LHIP].x - s.lm[RHIP].x) / 2, (s.lm[LSH].y + s.lm[RSH].y - s.lm[LHIP].y - s.lm[RHIP].y) / 2);
-  let low = ok[0], top = ok[0];
-  for (const s of ok) {
-    if (hand(s).y > hand(low).y) low = s;
-    if (hand(s).y < hand(top).y) top = s;
+  // address = lowest hands; the top = highest hands after it and before they come back down
+  // (the finish is as high as the top on the other side: it must not count)
+  let low = ok[0];
+  for (const s of ok) if (hand(s).y > hand(low).y) low = s;
+  const T0 = torso(low) || 1;
+  let i0 = 0;
+  for (let i = 0; i < ok.length; i++) if (hand(ok[i]).y >= hand(low).y - 0.15 * T0) { i0 = i; break; }
+  let top = ok[i0];
+  for (let i = i0; i < ok.length; i++) {
+    const y = hand(ok[i]).y;
+    if (y < hand(top).y) top = ok[i];
+    else if ((hand(low).y - hand(top).y) / T0 > 1 && y > hand(low).y - 0.3 * T0) break; // back down: impact
   }
   const T = torso(low) || 1;
   const rise = (hand(low).y - hand(top).y) / T;

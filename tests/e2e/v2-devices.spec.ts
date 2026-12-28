@@ -125,8 +125,9 @@ test('adaptive quality: a slowed pose call lowers the pose input size and rate, 
   expect(base.quality.inputMax).toBe(640);
   console.log(`[${browserName}] quality before: L${base.quality.level} ${base.quality.inputMax}px /${base.quality.stride}, ${base.quality.meanMs.toFixed(0)} ms vs budget ${base.quality.budgetMs.toFixed(0)}`);
   expect(base.quality.adaptive).toBe(true);
-  // every pose call now takes 150 ms longer: at 30 fps that fits only every few frames
-  await page.evaluate(() => ((window as unknown as { __swingcamPoseDelayMs: number }).__swingcamPoseDelayMs = 150));
+  // every pose call now takes 400 ms: more than the lowest level's budget (three frames) even at
+  // the ~11 fps the canvas fake camera delivers on a loaded machine
+  await page.evaluate(() => ((window as unknown as { __swingcamPoseDelayMs: number }).__swingcamPoseDelayMs = 400));
   await expect.poll(async () => (await dbg(page)).quality.stride, { timeout: 60_000 }).toBeGreaterThanOrEqual(3);
   const slow = await dbg(page);
   expect(slow.quality.inputMax).toBeLessThan(640);

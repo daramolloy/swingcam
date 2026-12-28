@@ -67,7 +67,8 @@ export async function installFakeCamera(page: Page, opts: FakeCamOptions = {}) {
         writable: true,
         value(this: MediaStreamTrack) {
           const f = fakeTracks.get(this);
-          const base = origSettings.call(this);
+          const own = Object.getPrototypeOf(this).getSettings;
+          const base = (own && own !== P.getSettings ? own : origSettings).call(this);
           return f ? { ...base, width: w, height: h, frameRate: 30, facingMode: f.cam.facing, deviceId: f.cam.deviceId } : base;
         },
       });
@@ -110,6 +111,14 @@ export async function installFakeCamera(page: Page, opts: FakeCamOptions = {}) {
         const stream = canvas.captureStream(30);
         const track = stream.getVideoTracks()[0];
         fakeTracks.set(track, { cam, timer });
+        // and on the instance: WebKit's canvas capture track has its own getSettings
+        try {
+          Object.defineProperty(track, 'getSettings', { configurable: true, value: () => P.getSettings.call(track) });
+          Object.defineProperty(track, 'label', { configurable: true, value: cam.label });
+          Object.defineProperty(track, 'stop', { configurable: true, value: () => P.stop.call(track) });
+        } catch {
+          /* prototype patch only */
+        }
         state.opened.push(cam.deviceId);
         return stream;
       };

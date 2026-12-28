@@ -99,13 +99,18 @@ The replay buffers are sized in seconds at the camera's own rate (2 s; 1.5 s on 
 |---|---|---|---|---|---|---|
 | iPad / iPhone, Safari 16.4+ | WebKit | tap **Start** (camera, audio, speech need the tap); `playsinline`, muted | `requestVideoFrameCallback` (15.4+), polling fallback | GPU (WebGL2), auto CPU if slow | Share → Add to Home Screen | every iOS browser (Chrome, Firefox, Edge) is WebKit and behaves the same; turn off Center Stage; dim light can drop to 30 fps; wake lock from 16.4 |
 | Android, Chrome / Edge / Samsung | Blink | tap Start | `requestVideoFrameCallback` | GPU, auto CPU if slow | Install button (beforeinstallprompt) | low-memory phones start one quality level down; battery saver works here |
-| Android, Firefox | Gecko | tap Start | polling (no rVFC) | CPU (WASM) | menu → Install | MediaPipe's WebGL path is slow on Firefox |
+| Android, Firefox | Gecko | tap Start | `requestVideoFrameCallback` (132+), polling before | CPU (WASM) | menu → Install | MediaPipe's WebGL path is slow on Firefox; see the Firefox note below |
 | Windows / macOS / Linux, Chrome and Edge | Blink | click Start | `requestVideoFrameCallback` | GPU, auto CPU if slow | Install button in the app or address bar | rear mode falls back to the webcam |
-| Windows / macOS / Linux, Firefox | Gecko | click Start | polling (no rVFC) | CPU (WASM) | not installable on desktop | no wake lock, no battery info |
+| Windows / macOS / Linux, Firefox | Gecko | click Start | `requestVideoFrameCallback` (132+), polling before | CPU (WASM) | not installable on desktop | no battery info; see the Firefox note below |
 | macOS, Safari 17+ | WebKit | click Start | `requestVideoFrameCallback` | GPU, auto CPU if slow | File → Add to Dock | |
 
 Updates (all platforms): a new build takes over as soon as it is cached and the page reloads once
 (see *Troubleshooting on the device*); offline after the first load (all files are precached).
+
+**Firefox note (known issue).** In headless Firefox 162 (the Playwright build, software WebGL) the
+MediaPipe pose graph aborts on every call (`Check failed: delegate_graph_context`), also on the CPU
+delegate, so no pose runs there; the camera, frames, quality and PWA work. It is not yet checked
+on a desktop Firefox with a real GPU.
 
 Tested headless by `tests/e2e/v2-devices.spec.ts` in Chromium, WebKit and Firefox (where Playwright
 has them installed) with a canvas fake camera that offers a front and a rear camera. Real devices

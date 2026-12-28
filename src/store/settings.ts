@@ -17,6 +17,10 @@ export type Settings = {
   manualCorners: { w: number; h: number; corners: Pt[] } | null;
   /** per-club carry calibration: multiplier on the clubhead speed estimate */
   calibration: Partial<Record<ClubId, number>>;
+  /** front (default) or rear: the rear 'best accuracy' mode, with spoken callouts and big results */
+  camera: 'front' | 'rear';
+  /** speak the results in the rear camera mode (Web Speech) */
+  callouts: boolean;
 };
 
 export const DEFAULTS: Settings = {
@@ -30,6 +34,8 @@ export const DEFAULTS: Settings = {
   chime: true,
   manualCorners: null,
   calibration: {},
+  camera: 'front',
+  callouts: true,
 };
 
 const KEY = 'swingcam.settings.v1';

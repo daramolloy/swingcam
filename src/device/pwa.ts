@@ -53,3 +53,66 @@ export function watchUpdates(reg: Reg, container: Container, onReady: () => void
     },
   };
 }
+
+/** Live PWA state (window.__swingcam.pwa once the engine runs; the UI subscribes). */
+export const pwaStatus = { sw: 'none' as 'none' | 'registering' | 'active' | 'error', install: '' as InstallHint['kind'] | '', update: false };
+type Listener = () => void;
+const listeners = new Set<Listener>();
+let applyUpdate: (() => void) | null = null;
+let installEvent: (Event & { prompt(): Promise<void> }) | null = null;
+const changed = () => listeners.forEach((l) => l());
+
+export function onPwaChange(l: Listener) {
+  listeners.add(l);
+  return () => listeners.delete(l);
+}
+
+/** Register sw.js (production builds) and keep the install prompt for later. Call once at load. */
+export function initPwa(prod: boolean) {
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    installEvent = e as Event & { prompt(): Promise<void> };
+    changed();
+  });
+  window.addEventListener('appinstalled', () => {
+    installEvent = null;
+    changed();
+  });
+  if (!prod || !('serviceWorker' in navigator)) return;
+  const register = () => {
+    pwaStatus.sw = 'registering';
+    navigator.serviceWorker
+      .register('./sw.js')
+      .then((reg) => {
+        applyUpdate = watchUpdates(reg, navigator.serviceWorker, () => {
+          pwaStatus.update = true;
+          changed();
+        }).apply;
+        return navigator.serviceWorker.ready;
+      })
+      .then(() => {
+        pwaStatus.sw = 'active';
+        changed();
+      })
+      .catch((e) => {
+        pwaStatus.sw = 'error';
+        console.warn('service worker', e);
+        changed();
+      });
+  };
+  if (document.readyState === 'complete') register();
+  else window.addEventListener('load', register, { once: true });
+}
+
+export const hasInstallPrompt = () => !!installEvent;
+
+export async function promptInstall() {
+  const e = installEvent;
+  installEvent = null;
+  changed();
+  await e?.prompt();
+}
+
+export function applyPwaUpdate() {
+  applyUpdate?.();
+}

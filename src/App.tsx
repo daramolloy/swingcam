@@ -16,6 +16,11 @@ import { MatEditor } from './ui/MatEditor.tsx';
 import { HistoryView } from './ui/HistoryView.tsx';
 import { SettingsView } from './ui/SettingsView.tsx';
 import { ShotPanel } from './ui/ShotPanel.tsx';
+import { BigResults } from './ui/BigResults.tsx';
+import { detectDevice, profileFor, type Profile } from './device/caps.ts';
+import { Speaker, shotCallout } from './device/speech.ts';
+import { ScreenWake } from './device/power.ts';
+import { applyPwaUpdate, hasInstallPrompt, installHint, onPwaChange, promptInstall, pwaStatus } from './device/pwa.ts';
 
 export default function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -39,6 +44,15 @@ export default function App() {
   const [videoSize, setVideoSize] = useState({ w: 0, h: 0 });
   const [side, setSide] = useState<'shot' | 'history' | 'settings' | null>(null);
   const [saved, setSaved] = useState(0);
+  // device and browser, read once
+  const [caps] = useState(detectDevice);
+  const profileRef = useRef<Profile | null>(null);
+  const speakerRef = useRef<Speaker | null>(null);
+  const wakeRef = useRef(new ScreenWake());
+  const [mirror, setMirror] = useState(settings.camera !== 'rear');
+  const [cameraNote, setCameraNote] = useState('');
+  const [big, setBig] = useState<Shot | null>(null);
+  const [, setPwaTick] = useState(0);
 
   function setSettings(patch: Partial<Settings>) {
     const next = { ...settingsRef.current, ...patch };
@@ -61,6 +75,9 @@ export default function App() {
       });
       setShowShot(true);
       setSide('shot');
+      // rear camera mode: big results and a spoken callout (the golfer is 2-3 m from the screen)
+      if (profileRef.current?.bigResults) setBig(s);
+      speakerRef.current?.say(shotCallout({ carryM: s.model.flight.carryM, offlineM: s.model.flight.offlineM, tempo: s.tempo }, settingsRef.current.units), true);
       const f = s.model.flight, l = s.model.launch, d = s.divot;
       addShot({
         at: s.at, club: s.model.club.id, carryM: f.carryM, offlineM: f.offlineM, apexM: f.apexM, tempo: s.tempo,
@@ -76,6 +93,14 @@ export default function App() {
   async function start() {
     setStatus('starting');
     unlockAudio();
+    const s0 = settingsRef.current;
+    const profile = profileFor(caps, s0.camera);
+    profileRef.current = profile;
+    // iOS: speech must start inside this tap
+    const speaker = new Speaker();
+    speaker.enabled = profile.callouts && s0.callouts;
+    speaker.unlock();
+    speakerRef.current = speaker;
     try {
       const params = new URLSearchParams(location.search);
       const clip = params.get('clip');
@@ -91,15 +116,19 @@ export default function App() {
         v.src = URL.createObjectURL(await (await fetch(clip)).blob());
         await new Promise((r, j) => { v.onloadeddata = r; v.onerror = () => j(new Error('could not load the clip')); });
         v.pause();
-        info = { width: v.videoWidth, height: v.videoHeight, requestedFps: 0, settingsFps: Number(params.get('clipfps') ?? 30), label: 'clip' };
+        info = { width: v.videoWidth, height: v.videoHeight, requestedFps: 0, settingsFps: Number(params.get('clipfps') ?? 30), label: 'clip', facing: profile.mirror ? 'user' : 'environment', attempts: 0, note: '' };
       } else {
-        const cam = await openCamera(videoRef.current!, 60);
+        const cam = await openCamera(videoRef.current!, { camera: s0.camera, width: profile.width, height: profile.height, fps: profile.requestFps, os: caps.os });
         streamRef.current = cam.stream;
         info = cam.info;
       }
+      // the facing actually delivered decides the mirroring (a laptop webcam reports none: mirror)
+      setMirror(info.facing !== 'environment');
+      setCameraNote(info.note);
       setVideoSize({ w: info.width, h: info.height });
-      const eng = new Engine({ video: videoRef.current!, overlay: overlayRef.current!, probe: probeRef.current!, badge: badgeRef.current! });
+      const eng = new Engine({ video: videoRef.current!, overlay: overlayRef.current!, probe: probeRef.current!, badge: badgeRef.current! }, { caps, profile });
       eng.settingsFps = info.settingsFps;
+      Object.assign(eng.debug.camera, { facing: info.facing, attempts: info.attempts, label: info.label });
       if (clip) eng.stepFps = info.settingsFps;
       engineRef.current = eng;
       const mat = matRef.current;
@@ -114,11 +143,13 @@ export default function App() {
         {
           onShot,
           onAddress: (still) => {
+            setBig(null);
             if (settingsRef.current.chime) chime();
             mat.refit(still.image);
           },
         },
         s.handedness,
+        { replaySeconds: profile.replaySeconds, cameraFps: info.settingsFps },
       );
       sessionRef.current = session;
       eng.onFrame(() => mat.draw(eng.overlayCtx));
@@ -135,6 +166,8 @@ export default function App() {
       mat.init().catch((e) => setError(String(e)));
       setStatus('live');
       document.body.dataset.ready = '1';
+      void wakeRef.current.acquire().then(() => (eng.debug.power.wakeLock = wakeRef.current.state));
+      if (info.facing === 'environment') speaker.say('Rear camera ready. Step back and address the ball.');
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setStatus('error');
@@ -150,10 +183,22 @@ export default function App() {
 
   useEffect(() => {
     // iOS pauses the camera video when the page is hidden; resume when it comes back
-    const onVis = () => { if (document.visibilityState === 'visible') engineRef.current?.resume(); };
+    // hidden: pause pose (battery); visible again: resume the video and re-take the wake lock
+    const onVis = () => {
+      const hidden = document.visibilityState === 'hidden';
+      engineRef.current?.setPaused(hidden);
+      if (!hidden && engineRef.current) {
+        engineRef.current.resume();
+        void wakeRef.current.acquire();
+      }
+    };
     document.addEventListener('visibilitychange', onVis);
+    const offPwa = onPwaChange(() => setPwaTick((n) => n + 1));
     return () => {
       document.removeEventListener('visibilitychange', onVis);
+      offPwa();
+      wakeRef.current.release();
+      sessionRef.current?.dispose();
       engineRef.current?.stop();
       stopCamera(streamRef.current);
     };
@@ -165,7 +210,7 @@ export default function App() {
   return (
     <div className="fixed inset-0 bg-black text-white select-none overflow-hidden">
       {/* mirrored preview: video and overlay flip together; processing uses the unmirrored frame */}
-      <div data-testid="preview" className="absolute inset-0" style={{ transform: 'scaleX(-1)' }}>
+      <div data-testid="preview" className="absolute inset-0" style={{ transform: mirror ? 'scaleX(-1)' : 'none' }}>
         {/* rendered (not display:none) and muted + playsInline + autoPlay: iOS WebKit only delivers frames to a playing, rendered inline video */}
         <video ref={videoRef} className="absolute inset-0 w-full h-full object-contain" playsInline muted autoPlay />
         <canvas ref={overlayRef} className="absolute inset-0 w-full h-full object-contain pointer-events-none" />
@@ -184,6 +229,9 @@ export default function App() {
             Mat {matStatus?.source === 'manual' ? '(manual)' : matStatus?.fit ? '✓' : '?'}
           </button>
         )}
+        {hasInstallPrompt() && (
+          <button data-testid="install-button" className="px-3 py-1 rounded-full bg-emerald-500 text-black text-sm font-semibold" onClick={() => void promptInstall()}>Install</button>
+        )}
         <button data-testid="history-button" className="px-3 py-1 rounded-full bg-white/15 text-sm" onClick={() => setSide(side === 'history' ? null : 'history')}>History</button>
         <button data-testid="settings-button" className="px-3 py-1 rounded-full bg-white/15 text-sm" onClick={() => setSide(side === 'settings' ? null : 'settings')}>Settings</button>
         <div data-testid="clubs" className="flex gap-1">
@@ -198,6 +246,16 @@ export default function App() {
           ))}
         </div>
       </div>
+      {pwaStatus.update && (
+        <div data-testid="update-banner" className="absolute bottom-3 right-3 flex items-center gap-2 px-3 py-2 rounded-xl bg-sky-600/95 text-sm">
+          A new version is ready.
+          <button className="px-3 py-1 rounded-lg bg-white text-black font-semibold" onClick={applyPwaUpdate}>Update</button>
+        </div>
+      )}
+      {cameraNote && status === 'live' && (
+        <div data-testid="camera-note" className="absolute top-14 right-3 max-w-xs px-3 py-1 rounded-lg bg-amber-500/90 text-black text-xs">{cameraNote}</div>
+      )}
+      {big && <BigResults shot={big} units={units} onClose={() => setBig(null)} />}
       {matStatus?.warning && (
         <div data-testid="mat-warning" className="absolute top-14 left-3 max-w-sm px-3 py-1 rounded-lg bg-amber-500/90 text-black text-xs">
           {matStatus.warning}
@@ -259,10 +317,30 @@ export default function App() {
               tilted down so it sees your head and the whole mat. Turn off Center Stage (Control Centre, Video Effects) and use bright light
               for 60 fps. Landscape on the iPad is the intended setup; a phone or portrait camera works for trying it out.
             </p>
+            <div className="flex gap-2" role="group" aria-label="Camera">
+              {([['front', 'Front camera'], ['rear', 'Rear camera (best accuracy)']] as const).map(([k, label]) => (
+                <button
+                  key={k}
+                  data-testid={`camera-${k}`}
+                  aria-pressed={settings.camera === k}
+                  className={`flex-1 py-2 rounded-xl text-sm ${settings.camera === k ? 'bg-white text-black font-semibold' : 'bg-white/10'}`}
+                  onClick={() => { setSettings({ camera: k }); setMirror(k !== 'rear'); }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {settings.camera === 'rear' && (
+              <p className="text-xs text-neutral-400">Rear camera: higher resolution and the better lens. You will not see the screen, so results are spoken and shown large after each swing.</p>
+            )}
             <button className="w-full py-3 rounded-xl bg-emerald-500 text-black font-bold disabled:opacity-50" disabled={status === 'starting'} onClick={start}>
               {status === 'starting' ? 'Starting…' : 'Start camera'}
             </button>
             {status === 'error' && <p className="text-red-400 text-sm">{error}</p>}
+            {(() => {
+              const h = installHint(caps, { standalone: caps.features.standalone, prompt: hasInstallPrompt() });
+              return h.kind === 'manual' ? <p data-testid="install-hint" className="text-xs text-neutral-400">{h.text}</p> : null;
+            })()}
           </div>
         </div>
       )}

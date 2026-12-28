@@ -5,13 +5,20 @@ const VERSION = '__VERSION__';
 const PRECACHE = __PRECACHE__;
 const CACHE = `swingcam-${VERSION}`;
 
+// The first install activates at once. An update waits until the page asks (the user tapped
+// "Update" in the app: src/device/pwa.ts), so it never reloads the page in the middle of a swing.
 self.addEventListener('install', (e) => {
+  const first = !self.registration.active;
   e.waitUntil(
     caches
       .open(CACHE)
       .then((c) => c.addAll(PRECACHE.map((p) => new Request(p, { cache: 'reload' }))))
-      .then(() => self.skipWaiting()),
+      .then(() => (first ? self.skipWaiting() : undefined)),
   );
+});
+
+self.addEventListener('message', (e) => {
+  if (e.data && e.data.type === 'SKIP_WAITING') self.skipWaiting();
 });
 
 self.addEventListener('activate', (e) => {

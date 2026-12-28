@@ -35,6 +35,11 @@ export class FrameRing<S> {
     return true;
   }
 
+  /** Visit every preallocated slot (to free them). */
+  forEachSlot(fn: (slot: S) => void) {
+    this.slots.forEach(fn);
+  }
+
   clear() {
     this.count = 0;
   }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DelegateChooser, PoseTiming, SLOW_MS, STEADY_CALLS, WARMUP_CALLS } from '../../src/pose/delegateChooser.ts';
+import { DelegateChooser, EARLY_CALLS, PoseTiming, SLOW_MS, STEADY_CALLS, VERY_SLOW_MS, WARMUP_CALLS } from '../../src/pose/delegateChooser.ts';
 
 const feed = (c: DelegateChooser, ms: number, n: number) => {
   let out = null;
@@ -55,6 +55,16 @@ describe('DelegateChooser', () => {
     expect(text).toMatch(/GPU 1\d\d ms \(warm-up 509\)/);
     expect(text).toMatch(/CPU 40 ms \(warm-up 230\)/);
     expect(text).toContain('✓CPU');
+  });
+
+  it('gives up on a very slow GPU (software WebGL, old phones) after a few calls, not the full window', () => {
+    const c = new DelegateChooser('auto');
+    c.record(2000);
+    let sw = null, n = 0;
+    while (!sw && n < 100) { sw = c.record(VERY_SLOW_MS + 100); n++; }
+    expect(sw).toBe('CPU');
+    expect(n).toBe(WARMUP_CALLS - 1 + EARLY_CALLS);
+    expect(n).toBeLessThan(WARMUP_CALLS + STEADY_CALLS);
   });
 
   it('goes back to the GPU when the CPU is even slower', () => {

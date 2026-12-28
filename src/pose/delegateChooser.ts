@@ -10,6 +10,10 @@ export type Delegate = 'GPU' | 'CPU';
 export const SLOW_MS = 60;
 export const WARMUP_CALLS = 3;
 export const STEADY_CALLS = 15;
+/** A GPU this slow (software WebGL, old phones: seconds per frame) is given up after EARLY_CALLS
+ *  steady calls instead of STEADY_CALLS, so the app is not stuck for a minute before switching. */
+export const VERY_SLOW_MS = 250;
+export const EARLY_CALLS = 3;
 const WINDOW = 30;
 
 export class PoseTiming {
@@ -56,6 +60,7 @@ export class DelegateChooser {
     this.timing[this.current].add(ms);
     if (this.locked || this.pending) return null;
     const t = this.timing[this.current];
+    if (this.current === 'GPU' && t.steadyCalls >= EARLY_CALLS && t.steadyCalls < STEADY_CALLS && t.steadyMs! > VERY_SLOW_MS) return (this.pending = 'CPU');
     if (t.steadyCalls < STEADY_CALLS) return null;
     const steady = t.steadyMs!;
     if (this.current === 'GPU') {

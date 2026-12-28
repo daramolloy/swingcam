@@ -7,6 +7,8 @@ export type PoseFrame = { landmarks: Landmark[] | null; ms: number };
 
 export type PoseRunner = {
   delegate: 'GPU' | 'CPU';
+  /** long side of the image handed to the landmarker (adaptive quality) */
+  setMaxSide(px: number): void;
   detect(source: HTMLVideoElement | HTMLCanvasElement | ImageBitmap, timestampMs: number): PoseFrame;
   close(): void;
 };
@@ -18,6 +20,34 @@ export const assetUrl = (p: string) => new URL(p, document.baseURI).href;
  *  so a 1280x720 camera frame is first drawn into a canvas of this size: much less to upload to
  *  WebGL (or to read back for the CPU delegate) and the same landmarks (they are normalized). */
 export const POSE_INPUT_MAX = 640;
+
+/** Tests (?posestub=1): no model, no landmarks; a call costs only the image fit plus
+ *  window.__swingcamPoseDelayMs, so the adaptive quality can be driven deterministically on a
+ *  loaded machine. Same timing path as the real runner. */
+export function createStubPose(delegate: 'GPU' | 'CPU' = 'CPU', maxSide = POSE_INPUT_MAX): PoseRunner {
+  const canvas = document.createElement('canvas');
+  return {
+    delegate,
+    setMaxSide(px) {
+      maxSide = px;
+    },
+    detect(source, _ts) {
+      const t0 = performance.now();
+      const slow = (globalThis as { __swingcamPoseDelayMs?: number }).__swingcamPoseDelayMs;
+      if (slow) while (performance.now() - t0 < slow) { /* busy wait */ }
+      const w = source instanceof HTMLVideoElement ? source.videoWidth : source.width;
+      const h = source instanceof HTMLVideoElement ? source.videoHeight : source.height;
+      const k = Math.min(1, maxSide / Math.max(w, h));
+      canvas.width = Math.round(w * k);
+      canvas.height = Math.round(h * k);
+      canvas.getContext('2d')!.drawImage(source, 0, 0, canvas.width, canvas.height);
+      return { landmarks: null, ms: performance.now() - t0 };
+    },
+    close() {
+      canvas.width = canvas.height = 0;
+    },
+  };
+}
 
 /** delegate: GPU (WebGL) or CPU (WASM/XNNPACK). If the GPU landmarker cannot be created, CPU. */
 export async function createPose(prefer: 'GPU' | 'CPU' = 'GPU', mode: 'VIDEO' | 'IMAGE' = 'VIDEO', maxSide = POSE_INPUT_MAX): Promise<PoseRunner> {
@@ -60,11 +90,17 @@ export async function createPose(prefer: 'GPU' | 'CPU' = 'GPU', mode: 'VIDEO' | 
   };
   return {
     delegate,
+    setMaxSide(px) {
+      maxSide = px;
+    },
     detect(source, timestampMs) {
       // VIDEO mode needs strictly increasing timestamps
       const ts = Math.max(timestampMs, lastTs + 0.001);
       lastTs = ts;
       const t0 = performance.now();
+      // tests: window.__swingcamPoseDelayMs makes every call that much slower (adaptive quality)
+      const slow = (globalThis as { __swingcamPoseDelayMs?: number }).__swingcamPoseDelayMs;
+      if (slow) while (performance.now() - t0 < slow) { /* busy wait, like a slow device */ }
       const input = fit(source);
       const r = mode === 'VIDEO' ? lm.detectForVideo(input, ts) : lm.detect(input);
       const ms = performance.now() - t0;

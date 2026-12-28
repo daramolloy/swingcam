@@ -781,6 +781,10 @@ export default function App() {
           onLockMat={lockMat}
           onAdjustMat={() => setEditMat(true)}
           onFinish={finishGuide}
+          cue={(text) => {
+            if (settingsRef.current.chime) chime();
+            speakerRef.current?.say(text, true);
+          }}
           hidden={matTools}
           footer={
             <>

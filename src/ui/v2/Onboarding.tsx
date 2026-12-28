@@ -2,7 +2,12 @@
 // swing. Step 1 is a centred card with "Start camera"; once the camera runs, the guide docks at
 // the bottom so the preview stays visible. The frame check reads a ref the frame loop writes
 // (polled every 400 ms here, so the hot loop never re-renders React).
+//
+// Steps that need the golfer in position (frame check, mat lock) do not wait for a tap: once
+// green for about a second they latch and move on after a visible 3-2-1 countdown, with a chime
+// and a spoken cue (StepGate). Next stays tappable; it asks to confirm if the step was never green.
 import { useEffect, useRef, useState, type RefObject } from 'react';
+import { StepGate, type GateView } from '../../core/stepGate.ts';
 import type { MatStatus } from '../../engine/matController.ts';
 
 export type FrameCheck = { person: boolean; fullBody: boolean; fps: number };
@@ -23,7 +28,28 @@ const STEPS: { id: Exclude<OnboardStep, 'done'>; name: string }[] = [
   { id: 'swing', name: 'Swing' },
 ];
 
-export function Onboarding({ status, error, onStart, frame, mat, shots, onLockMat, onAdjustMat, onFinish, guided, hidden, footer, beforeStart, canStart = true }: {
+/** Drive a StepGate every 100 ms while `active`: green() is read each tick (refs, no re-render per
+ *  frame); onAdvance runs once when the countdown ends; onCue when it starts. */
+function useGate(active: boolean, green: () => boolean, onAdvance: () => void, onCue: () => void) {
+  const gate = useRef(new StepGate());
+  const [view, setView] = useState<GateView>({ latched: false, everGreen: false, count: null, advance: false, cue: false });
+  const fns = useRef({ green, onAdvance, onCue });
+  fns.current = { green, onAdvance, onCue };
+  useEffect(() => {
+    if (!active) return;
+    gate.current = new StepGate();
+    const t = setInterval(() => {
+      const v = gate.current.update(performance.now() / 1000, fns.current.green());
+      if (v.cue) fns.current.onCue();
+      setView((p) => (p.latched === v.latched && p.everGreen === v.everGreen && p.count === v.count ? p : v));
+      if (v.advance) fns.current.onAdvance();
+    }, 100);
+    return () => clearInterval(t);
+  }, [active]);
+  return { view, needsConfirm: () => gate.current.needsConfirm(), hold: () => { gate.current.hold(); setView((p) => ({ ...p, count: null })); } };
+}
+
+export function Onboarding({ status, error, onStart, frame, mat, shots, onLockMat, onAdjustMat, onFinish, guided, hidden, footer, beforeStart, canStart = true, cue }: {
   status: 'off' | 'starting' | 'live' | 'error';
   error: string;
   onStart: () => void;
@@ -42,10 +68,22 @@ export function Onboarding({ status, error, onStart, frame, mat, shots, onLockMa
   beforeStart?: React.ReactNode;
   /** false: no camera here, so no Start button (the footer offers the demo) */
   canStart?: boolean;
+  /** chime and (if speech is on) say this: a step is about to move on by itself */
+  cue?: (text: string) => void;
 }) {
   const [step, setStep] = useState<OnboardStep>('place');
   const [check, setCheck] = useState<FrameCheck>({ person: false, fullBody: false, fps: 0 });
+  const [confirm, setConfirm] = useState(false);
   const shots0 = useRef(shots);
+  const matRef = useRef(mat);
+  matRef.current = mat;
+  const go = (s: OnboardStep) => {
+    setConfirm(false);
+    setStep(s);
+  };
+  // frame check: in view head to feet (the frame rate is advice, not a gate)
+  const frameGate = useGate(step === 'frame', () => !!frame.current?.person && !!frame.current?.fullBody, () => go('mat'), () => cue?.('Frame looks good. Next, the mat.'));
+  const matGate = useGate(step === 'mat', () => !!matRef.current?.fit, () => { onLockMat(); go('swing'); }, () => cue?.('Mat found. Locking it.'));
 
   // camera live: on to the frame check
   useEffect(() => {
@@ -138,10 +176,15 @@ export function Onboarding({ status, error, onStart, frame, mat, shots, onLockMa
             <Check testid="check-body" ok={check.fullBody}>Head to feet in the picture</Check>
             <Check testid="check-fps" ok={check.fps >= 24}>Camera {check.fps > 0 ? `${check.fps.toFixed(0)} fps` : 'frame rate'}</Check>
           </ul>
-          <Buttons>
-            <button className="btn" onClick={() => setStep('mat')}>Skip</button>
-            <button className="btn btn-primary" disabled={!check.person} onClick={() => setStep('mat')}>Next</button>
-          </Buttons>
+          <AutoNext view={frameGate.view} what="the mat" onWait={frameGate.hold} />
+          {confirm ? (
+            <Confirm text="You have not been seen head to feet yet. Continue anyway?" onStay={() => setConfirm(false)} onGo={() => go('mat')} />
+          ) : (
+            <Buttons>
+              <button className="btn" onClick={() => go('mat')}>Skip</button>
+              <button className="btn btn-primary" onClick={() => (frameGate.needsConfirm() ? setConfirm(true) : go('mat'))}>Next</button>
+            </Buttons>
+          )}
         </>
       )}
       {step === 'mat' && (
@@ -153,11 +196,16 @@ export function Onboarding({ status, error, onStart, frame, mat, shots, onLockMa
           <ul className="mt-3 space-y-1.5 text-sm">
             <Check testid="check-mat" ok={!!mat?.fit}>{mat?.fit ? `Mat found (${mat.source})` : 'Mat not found yet'}</Check>
           </ul>
-          <Buttons>
-            <button className="btn" onClick={onAdjustMat}>Adjust corners</button>
-            <button className="btn" onClick={() => setStep('swing')}>Skip</button>
-            <button className="btn btn-primary" disabled={!mat?.fit} onClick={() => { onLockMat(); setStep('swing'); }}>Lock mat</button>
-          </Buttons>
+          <AutoNext view={matGate.view} what="locking the mat" onWait={matGate.hold} />
+          {confirm ? (
+            <Confirm text="No mat found yet: shots will be measured without it. Continue anyway?" onStay={() => setConfirm(false)} onGo={() => go('swing')} />
+          ) : (
+            <Buttons>
+              <button className="btn" onClick={onAdjustMat}>Adjust corners</button>
+              <button className="btn" onClick={() => (matGate.needsConfirm() ? setConfirm(true) : go('swing'))}>Skip</button>
+              <button className="btn btn-primary" disabled={!mat?.fit} onClick={() => { onLockMat(); go('swing'); }}>Lock mat</button>
+            </Buttons>
+          )}
         </>
       )}
       {step === 'swing' && (
@@ -194,6 +242,30 @@ function Progress({ idx }: { idx: number }) {
         </li>
       ))}
     </ol>
+  );
+}
+
+/** "Next in 3" with a ring, while a latched step counts down; Wait stops it. */
+function AutoNext({ view, what, onWait }: { view: GateView; what: string; onWait: () => void }) {
+  if (view.count === null) return null;
+  return (
+    <div data-testid="auto-advance" data-count={view.count} role="status" className="mt-3 flex items-center gap-3 rounded-xl bg-accent/15 px-3 py-2">
+      <span key={view.count} className="pop grid place-items-center w-9 h-9 rounded-full bg-accent text-[#042f2e] text-lg font-bold tabular-nums">{view.count}</span>
+      <span className="flex-1 text-sm">Looks good. On to {what} in {view.count}…</span>
+      <button className="btn h-9 min-h-9 text-sm" onClick={onWait}>Wait</button>
+    </div>
+  );
+}
+
+function Confirm({ text, onStay, onGo }: { text: string; onStay: () => void; onGo: () => void }) {
+  return (
+    <div data-testid="confirm-next" role="alertdialog" aria-label="Continue anyway?" className="mt-3 rounded-xl bg-amber/15 px-3 py-2">
+      <p className="text-sm">{text}</p>
+      <Buttons>
+        <button className="btn" onClick={onStay}>Stay</button>
+        <button className="btn btn-primary" onClick={onGo}>Continue</button>
+      </Buttons>
+    </div>
   );
 }
 

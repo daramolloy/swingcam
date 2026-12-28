@@ -7,6 +7,8 @@
 const VERSION = '__VERSION__';
 const PRECACHE = __PRECACHE__;
 const CACHE = `swingcam-${VERSION}`;
+// the app's own files by path: only these (and page loads) are answered from here
+const APP_FILES = new Set(PRECACHE.map((p) => new URL(p, self.registration.scope).pathname));
 
 self.addEventListener('install', (e) => {
   e.waitUntil(
@@ -32,6 +34,9 @@ self.addEventListener('fetch', (e) => {
   if (req.method !== 'GET' || url.origin !== self.location.origin) return;
   // the GSPro relay status is live, never cached (a cached copy would claim a relay that is gone)
   if (url.pathname.endsWith('/swingcam-relay.json')) return;
+  // anything that is not one of the app's files goes to the network untouched (not cached, not
+  // re-fetched from here): the worker only serves what it precached, plus page loads
+  if (req.mode !== 'navigate' && !APP_FILES.has(url.pathname)) return;
   e.respondWith(
     (async () => {
       const cache = await caches.open(CACHE);

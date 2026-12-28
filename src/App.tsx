@@ -558,7 +558,9 @@ export default function App() {
               id="gspro"
               label={`GSPro${relayStatus.state === 'connected' ? (relayStatus.gspro ? ' ✓' : ' …') : ''}`}
               active={side === 'gspro'}
-              onClick={() => toggle('gspro')}
+              // opens (its panel has Close): a shot does not take over an open panel, so a toggle
+              // here would close the bridge status the user came to check
+              onClick={() => setSide('gspro')}
               icon={<><path d="M5 21V4" /><path d="M5 4l11 4-11 4" /><circle cx="17" cy="19" r="2" /></>}
               dot={relayStatus.state === 'connected' ? (relayStatus.gspro ? 'ok' : 'wait') : undefined}
             />

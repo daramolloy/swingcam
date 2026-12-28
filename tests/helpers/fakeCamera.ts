@@ -45,6 +45,9 @@ export async function installFakeCamera(page: Page, opts: FakeCamOptions = {}) {
           imgs.push(im);
         }
       };
+      // load the frames now, at document start: once the app's service worker controls the page,
+      // WebKit sends the page's requests past Playwright's routing, so a later load would 404
+      load();
       const want = (c: MediaTrackConstraints): Cam | null => {
         const fm = c.facingMode as ConstrainDOMString | undefined;
         const id = c.deviceId as ConstrainDOMString | undefined;

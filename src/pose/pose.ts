@@ -120,6 +120,9 @@ export async function createPose(prefer: 'GPU' | 'CPU' = 'GPU', mode: 'VIDEO' | 
       // tests: window.__swingcamPoseDelayMs makes every call that much slower (adaptive quality)
       const slow = (globalThis as { __swingcamPoseDelayMs?: number }).__swingcamPoseDelayMs;
       if (slow) while (performance.now() - t0 < slow) { /* busy wait, like a slow device */ }
+      // tests: window.__swingcamPoseFail makes every call throw (a broken delegate; the watchdog)
+      const fail = (globalThis as { __swingcamPoseFail?: string }).__swingcamPoseFail;
+      if (fail) throw new Error(fail);
       const input = fit(source);
       const r = mode === 'VIDEO' ? lm.detectForVideo(input, ts) : lm.detect(input);
       const ms = performance.now() - t0;

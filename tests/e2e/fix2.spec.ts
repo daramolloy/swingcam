@@ -121,7 +121,9 @@ def dims(n):
 print(json.dumps({'names':names,'format':j['format'],'sha':j['version']['sha'],'probe':j['probe'],'fit':j['mat']['fit'] is not None,'cands':len(j['matDebug']['candidates']),'ua':j['device']['userAgent'][:20],'frame':dims('frame.png'),'mask':dims('mask.png'),'debug':dims('mat-debug.png'),'track':j['camera']['settings'].get('width')}))`;
   const out = JSON.parse(execFileSync('python3', ['-c', py, path]).toString());
   console.log('diagnostics', JSON.stringify(out));
-  expect(out.names).toEqual(['diagnostics.json', 'frame.png', 'mask.png', 'mat-debug.png']);
+  // the four FIX2 files at the top level; since FIX3 also the Pipeline snapshot images under pipeline/
+  expect(out.names.filter((n: string) => !n.startsWith('pipeline/'))).toEqual(['diagnostics.json', 'frame.png', 'mask.png', 'mat-debug.png']);
+  expect(out.names.filter((n: string) => n.startsWith('pipeline/')).every((n: string) => /^pipeline\/[a-z]+(-\d{3})?\.(png|jpg)$/.test(n))).toBe(true);
   expect(out.format).toBe('swingcam-diagnostics/1');
   expect(out.sha).toMatch(new RegExp(`^${sha()}`));
   expect(out.probe).toContain('fps');

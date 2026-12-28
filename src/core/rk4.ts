@@ -24,6 +24,34 @@ export type FlightOptions = { dt?: number; drag?: boolean; magnus?: boolean; rho
 
 const D2R = Math.PI / 180;
 
+type V3 = { x: number; y: number; z: number };
+export type Forces = { gravity: V3; drag: V3; magnus: V3; spinRpm: number };
+
+/** Accelerations (m/s^2) on the ball at flight time t with velocity v, split by force: for the
+ *  Pipeline view's force arrows. The same formulas as simulate(). */
+export function forcesAt(l: Launch, t: number, v: V3, o: FlightOptions = {}): Forces {
+  const drag = o.drag ?? true, magnus = o.magnus ?? true, rho = o.rho ?? AIR.rho;
+  const r = BALL.radiusM, A = Math.PI * r * r, k = (0.5 * rho * A) / BALL.massKg;
+  const hla = l.hlaDeg * D2R, ax = l.spinAxisDeg * D2R;
+  const right = { x: -Math.sin(hla), y: 0, z: Math.cos(hla) };
+  const wHat = { x: Math.cos(ax) * right.x, y: -Math.sin(ax), z: Math.cos(ax) * right.z };
+  const w = ((l.spinRpm * 2 * Math.PI) / 60) * Math.exp(-AERO.spinDecayPerS * t);
+  const sp = Math.hypot(v.x, v.y, v.z) || 1e-9;
+  const S = (r * w) / sp;
+  const cd = AERO.CD0 + (magnus ? AERO.CD_S * S : 0);
+  const dragA = drag ? { x: -k * cd * sp * v.x, y: -k * cd * sp * v.y, z: -k * cd * sp * v.z } : { x: 0, y: 0, z: 0 };
+  let mag = { x: 0, y: 0, z: 0 };
+  if (magnus && w > 0) {
+    const cl = AERO.CL_MAX * (1 - Math.exp(-S / AERO.S0));
+    mag = {
+      x: k * cl * sp * (wHat.y * v.z - wHat.z * v.y),
+      y: k * cl * sp * (wHat.z * v.x - wHat.x * v.z),
+      z: k * cl * sp * (wHat.x * v.y - wHat.y * v.x),
+    };
+  }
+  return { gravity: { x: 0, y: -G, z: 0 }, drag: dragA, magnus: mag, spinRpm: (w * 60) / (2 * Math.PI) };
+}
+
 export function simulate(l: Launch, o: FlightOptions = {}): Flight {
   const dt = o.dt ?? 0.01;
   const drag = o.drag ?? true;

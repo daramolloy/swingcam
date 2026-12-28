@@ -139,7 +139,53 @@ downloaded. Name: `swingcam-diag-<sha>-<yyyymmdd>-<hhmmss>.zip` (time in UTC). T
 | `matDebug` | the auto fit on `frame.png`: `width`, `height`, `maskPct`, `color` (thresholds used), `reason`, `candidates` (largest first: `status` chosen/rejected/not used, `reason`, `areaPct`, `fill`, `solidity`, `borderShare`, `quad`) |
 | `files` | what each PNG is, or `missing` (camera not running) |
 
+Since the Pipeline view, the file also holds a Pipeline snapshot (live camera, with the last swing
+when there is one) so every stage can be replayed: the key `pipeline` in `diagnostics.json` is the
+snapshot with each image replaced by `{"$image": "pipeline/<name>"}`, and the images are in the zip
+under `pipeline/`: `camera.png` (the frame, also used for pose and the mat), `before.png` and
+`after.png` (full-resolution stills at takeaway and finish), `speed-NNN.png` (every buffered frame
+within 0.15 s of impact, ring resolution, exact) and `ring-NNN.jpg` (every third buffered frame
+elsewhere, for the filmstrip). The rest of the snapshot: `camera` (numbers as in the probe),
+`pose` (33 landmarks with visibility, delegate, times), `swing` (`trace` of hand position and
+state per frame, `events`, `timing`), `ring` (`count`, `spanS`, `beforeT`, `impactT`, `afterT`),
+`shot.timing` and `settings`. Older files without the key load too (camera and mat stages only).
+
 Read it on the laptop with `unzip`, or `python3 -c "import zipfile,json;z=zipfile.ZipFile('f.zip');print(json.loads(z.read('diagnostics.json'))['probe'])"`.
+
+## Pipeline view
+
+*Pipeline* (top bar, and on the start screen) walks through the nine stages one at a time, each with
+its own picture, its key numbers and a status: green, amber (works, but check), red (broken) or grey
+(waiting, e.g. no swing yet), with a one-line reason, so the first red stage shows where it breaks
+(*Breaks at …* in the header jumps there). Tap a stage in the list, or step with Back and Next (or
+the arrow keys).
+
+1. **Camera**: the raw frame, resolution, fps against the fps asked for, frames received, last
+   frame age, playing or paused, rVFC, a brightness histogram with exposure hints.
+2. **Pose**: keypoints and skeleton, a confidence bar per point, delegate and pose time.
+3. **Swing state**: the hand-height trace over time with the state strip under it and the frames
+   where address, takeaway, top, impact and finish were detected; tempo, sway, hand speed.
+4. **Ring buffer**: a filmstrip of the buffered frames with before, impact and after marked.
+5. **Mat**: the colour mask, every candidate with its 4-gon, the chosen quadrilateral, the
+   top-down warp with a 10 cm grid, mm per px.
+6. **Divot**: warped before and after, the excess-green drop as a heat map, the threshold mask,
+   the cleaned mask, the blob with its rotated rectangle, the ball line, low point, path, face
+   (labelled estimates).
+7. **Speed**: the frames around impact with the clubhead sightings, the darker-than-before mask
+   in the mat band with the track, the clubhead, wrist and default estimates, the scale and the
+   calibration factor, the club speed used.
+8. **Launch**: ball speed, VLA, HLA, spin axis and spin, each with the formula and inputs it came
+   from, and a top view (path, face, start line) and a side view (launch angle).
+9. **Flight**: the RK4 trajectory from the side and from above with gravity, drag and Magnus
+   arrows at five points; carry, offline, apex, flight time, landing angle.
+
+Sources: **Live** (refreshed every second; stages 3 to 9 from the last swing), **Last swing**
+(everything from the captured shot), and **Load file…** (a diagnostics zip; works with the camera
+off, so a device's data can be replayed on the laptop: open the app, *Pipeline view* on the start
+screen, *Load file…*). *Save diagnostics* in the header saves the snapshot on show. The view
+computes nothing while it is closed; the frame loop only writes a small preallocated hand trace.
+`window.__swingcamPipeline` holds the stages' ids, statuses, reasons and numbers (for tests and
+scripts).
 
 ## Development (WSL)
 

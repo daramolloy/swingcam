@@ -5,6 +5,8 @@
 //   frame.png         the current camera frame, full resolution, unmirrored
 //   mask.png          the mat-colour mask after morphology (white = mat colour)
 //   mat-debug.png     the frame with the mask, candidates and chosen quadrilateral drawn on it
+//   pipeline/*        (when a Pipeline snapshot is given) the images of the "pipeline" key in
+//                     diagnostics.json, so the Pipeline view can replay every stage on the laptop
 import type { DebugInfo } from '../engine/engine.ts';
 import type { MatStatus } from '../engine/matController.ts';
 import type { Settings } from '../store/settings.ts';
@@ -12,6 +14,8 @@ import { drawMatDebug } from '../ui/matDebugDraw.ts';
 import type { FitDebug } from '../vision/matFit.ts';
 import { APP_VERSION } from '../version.ts';
 import { makeZip, type ZipEntry } from './zip.ts';
+import { serializeInput } from '../debug/capture.ts';
+import type { Img, PipelineInput } from '../debug/pipeline.ts';
 
 export const DIAG_FORMAT = 'swingcam-diagnostics/1';
 
@@ -23,14 +27,22 @@ export type DiagInput = {
   matDebug: FitDebug | null;
   frame: ImageData | null;
   track: MediaStreamTrack | null;
+  /** a Pipeline snapshot (live, or with the last swing) to replay later */
+  pipeline?: PipelineInput | null;
 };
 
 const r1 = (x: number) => Math.round(x * 10) / 10;
 
-async function png(canvas: HTMLCanvasElement): Promise<Uint8Array> {
-  const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/png'));
+async function png(canvas: HTMLCanvasElement, type = 'image/png'): Promise<Uint8Array> {
+  const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, type, 0.85));
   if (!blob) throw new Error('PNG encoding failed');
   return new Uint8Array(await blob.arrayBuffer());
+}
+
+function imgCanvas(img: Img) {
+  const c = canvasOf(img.width, img.height);
+  c.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(img.data), img.width, img.height), 0, 0);
+  return c;
 }
 
 function canvasOf(w: number, h: number) {
@@ -97,8 +109,15 @@ export function diagnosticsJson(d: DiagInput, now = new Date()) {
 }
 
 export async function buildDiagnostics(d: DiagInput, now = new Date()): Promise<{ file: File; json: ReturnType<typeof diagnosticsJson> }> {
-  const json = diagnosticsJson(d, now);
-  const entries: ZipEntry[] = [{ name: 'diagnostics.json', data: new TextEncoder().encode(JSON.stringify(json, null, 2)) }];
+  const json: ReturnType<typeof diagnosticsJson> & { pipeline?: unknown } = diagnosticsJson(d, now);
+  const extra: ZipEntry[] = [];
+  if (d.pipeline) {
+    const s = serializeInput(d.pipeline);
+    json.pipeline = s.json;
+    for (const im of s.images) extra.push({ name: im.name, data: await png(imgCanvas(im.img), im.type) });
+    (json.files as Record<string, string>)['pipeline/'] = `${s.images.length} images of the Pipeline snapshot (see the "pipeline" key)`;
+  }
+  const entries: ZipEntry[] = [{ name: 'diagnostics.json', data: new TextEncoder().encode(JSON.stringify(json)) }];
   if (d.frame) {
     const c = canvasOf(d.frame.width, d.frame.height);
     c.getContext('2d')!.putImageData(d.frame, 0, 0);
@@ -119,6 +138,7 @@ export async function buildDiagnostics(d: DiagInput, now = new Date()): Promise<
     m.getContext('2d')!.putImageData(img, 0, 0);
     entries.push({ name: 'mask.png', data: await png(m) });
   }
+  entries.push(...extra);
   const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\..*/, '').replace('T', '-');
   const zip = makeZip(entries, now);
   return { file: new File([zip], `swingcam-diag-${APP_VERSION.sha}-${stamp}.zip`, { type: 'application/zip' }), json };

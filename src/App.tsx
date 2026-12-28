@@ -22,6 +22,9 @@ import type { FitDebug } from './vision/matFit.ts';
 import { buildDiagnostics, shareOrDownload } from './diag/diagnostics.ts';
 import { onUpdateStatus } from './pwa/updateStatus.ts';
 import { versionLabel } from './version.ts';
+import { PipelineView } from './ui/PipelineView.tsx';
+import { liveInput, swingInput } from './debug/capture.ts';
+import type { PipelineInput } from './debug/pipeline.ts';
 
 export default function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -52,6 +55,24 @@ export default function App() {
   const [diag, setDiag] = useState<{ msg: string; file?: File } | null>(null);
   const lastImageRef = useRef<ImageData | null>(null);
   const [cvReady, setCvReady] = useState(false);
+  const [pipelineOpen, setPipelineOpen] = useState(false);
+  const shotRef = useRef<Shot | null>(null);
+  shotRef.current = shot;
+
+  function pipelineCtx() {
+    const engine = engineRef.current, session = sessionRef.current, video = videoRef.current;
+    if (!engine || !session || !video) return null;
+    return { engine, session, video, settings: settingsRef.current, shot: shotRef.current, track: streamRef.current?.getVideoTracks()[0] ?? null };
+  }
+  const getLive = (): PipelineInput | null => { const c = pipelineCtx(); return c ? liveInput(c) : null; };
+  const getSwing = (): PipelineInput | null => { const c = pipelineCtx(); return c && c.shot ? swingInput({ ...c, shot: c.shot }) : null; };
+
+  function openPipeline() {
+    setPipelineOpen(true);
+    setSide(null);
+    // OpenCV for the mat and divot stages, also when the camera is off (replaying a file)
+    matRef.current.init().then(() => setCvReady(true), (e) => setError(String(e)));
+  }
 
   useEffect(() => onUpdateStatus((st) => setUpdateStatus(st)), []);
 
@@ -95,9 +116,18 @@ export default function App() {
     setMatDebug(matRef.current.debugFit(img));
   }
 
-  async function saveDiagnostics() {
+  async function saveDiagnostics(pipeline?: PipelineInput | null) {
     setDiag({ msg: 'Building diagnostics…' });
     try {
+      // a Pipeline snapshot goes in too (with the last swing), so every stage can be replayed
+      let snap = pipeline ?? null;
+      if (snap === null) {
+        try {
+          snap = getLive();
+        } catch {
+          snap = null;
+        }
+      }
       const frame = grabFrame();
       const mat = matRef.current;
       const dbg = frame && mat.cv ? mat.debugFit(frame) : mat.lastDebug;
@@ -109,6 +139,7 @@ export default function App() {
         matDebug: dbg,
         frame,
         track: streamRef.current?.getVideoTracks()[0] ?? null,
+        pipeline: snap,
       });
       await deliver(file);
     } catch (e) {
@@ -280,6 +311,7 @@ export default function App() {
             </button>
           </>
         )}
+        <button data-testid="pipeline-button" className="px-3 py-1 rounded-full bg-violet-500 text-white text-sm font-semibold" onClick={openPipeline}>Pipeline</button>
         <button data-testid="history-button" className="px-3 py-1 rounded-full bg-white/15 text-sm" onClick={() => setSide(side === 'history' ? null : 'history')}>History</button>
         <button data-testid="settings-button" className="px-3 py-1 rounded-full bg-white/15 text-sm" onClick={() => setSide(side === 'settings' ? null : 'settings')}>Settings</button>
         <div data-testid="clubs" className="flex gap-1">
@@ -318,13 +350,13 @@ export default function App() {
             onLearn={() => setLearning(!learning)}
             onCorners={() => { setMatDebugOpen(false); setEditMat(true); }}
             onReset={resetMat}
-            onSave={saveDiagnostics}
+            onSave={() => void saveDiagnostics()}
             onClose={() => { setMatDebugOpen(false); setLearning(false); }}
           />
         </div>
       )}
       {diag && (
-        <div data-testid="diag-status" className="absolute bottom-16 left-1/2 -translate-x-1/2 flex items-center gap-2 px-3 py-2 rounded-xl bg-neutral-900/95 text-xs">
+        <div data-testid="diag-status" className="fixed z-40 bottom-16 left-1/2 -translate-x-1/2 flex items-center gap-2 px-3 py-2 rounded-xl bg-neutral-900/95 text-xs">
           <span>{diag.msg}</span>
           {diag.file && <button className="px-2 py-0.5 rounded bg-emerald-500 text-black font-semibold" onClick={() => deliver(diag.file!)}>Share file</button>}
           <button className="px-2 py-0.5 rounded bg-white/10" onClick={() => setDiag(null)}>✕</button>
@@ -385,7 +417,7 @@ export default function App() {
             set={setSettings}
             onClose={() => setSide(null)}
             onMatDebug={status === 'live' ? () => { setSide(null); setMatDebugOpen(true); } : undefined}
-            onSaveDiagnostics={saveDiagnostics}
+            onSaveDiagnostics={() => void saveDiagnostics()}
             updateStatus={updateStatus}
           />
         </div>
@@ -404,9 +436,23 @@ export default function App() {
               {status === 'starting' ? 'Starting…' : 'Start camera'}
             </button>
             {status === 'error' && <p className="text-red-400 text-sm">{error}</p>}
+            <button data-testid="start-pipeline" className="w-full py-2 rounded-xl bg-white/10 text-sm" onClick={openPipeline}>
+              Pipeline view (replay a diagnostics file)
+            </button>
             <p data-testid="start-version" className="text-[11px] text-neutral-500 font-mono">{versionLabel()}{updateStatus ? ` · ${updateStatus}` : ''}</p>
           </div>
         </div>
+      )}
+      {pipelineOpen && (
+        <PipelineView
+          cv={cvReady ? matRef.current.cv : null}
+          live={status === 'live'}
+          hasSwing={!!shot}
+          getLive={getLive}
+          getSwing={getSwing}
+          onSave={(inp) => void saveDiagnostics(inp)}
+          onClose={() => setPipelineOpen(false)}
+        />
       )}
     </div>
   );

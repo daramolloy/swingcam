@@ -49,7 +49,8 @@ export function healthRows(h: HealthInput): HealthRow[] {
     const age = c.lastFrameAgeMs;
     let status: HealthStatus = 'ok', reason = 'frames arriving';
     let action: HealthRow['action'];
-    if (c.paused) [status, reason, action] = ['bad', 'video paused', { kind: 'resume', label: 'Resume' }];
+    // a paused element is only a problem when the frames stop too (a stepped clip pauses on purpose)
+    if (c.paused && (age === null || age > 2000)) [status, reason, action] = ['bad', 'video paused', { kind: 'resume', label: 'Resume' }];
     else if (c.frames === 0) [status, reason] = ['bad', 'no frames yet'];
     else if (age !== null && age > 2000) [status, reason, action] = ['bad', `no new frame for ${(age / 1000).toFixed(0)} s`, { kind: 'resume', label: 'Resume' }];
     else if (c.fps > 0 && c.fps < 24) [status, reason] = ['warn', `${f0(c.fps)} fps: more light lets the camera run faster`];

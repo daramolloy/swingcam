@@ -27,7 +27,9 @@ describe('health card', () => {
   });
 
   it('a paused or stalled camera is a Problem with Resume', () => {
-    const paused = { ...good, camera: { ...good.camera, paused: true } };
+    const paused = { ...good, camera: { ...good.camera, paused: true, lastFrameAgeMs: 3000 } };
+    // paused but frames still arriving (the stepped clip): fine
+    expect(row({ ...good, camera: { ...good.camera, paused: true } }, 'camera').status).toBe('ok');
     expect(healthSummary(healthRows(paused))).toBe('bad');
     expect(row(paused, 'camera').action?.kind).toBe('resume');
     const stalled = { ...good, camera: { ...good.camera, lastFrameAgeMs: 5000 } };

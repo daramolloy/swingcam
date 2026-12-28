@@ -145,9 +145,11 @@ export function Onboarding({ status, error, onStart, frame, mat, shots, onLockMa
               </p>
             </div>
           </div>
-          <PlacementDiagram className="mt-3 mx-auto w-full max-w-[22rem]" />
+          <PlacementDiagram className="mt-3 mx-auto w-full max-w-[18rem] sm:max-w-[22rem]" />
+          <p className="mt-2 text-sm text-ink-2 sm:hidden">Hold the phone or tablet upright (portrait).</p>
           {guided && (
-            <ul className="mt-4 grid sm:grid-cols-2 gap-2 text-sm text-ink-2">
+            // phone: the diagram says it; the tips would push Start camera off the screen
+            <ul className="mt-4 hidden sm:grid sm:grid-cols-2 gap-2 text-sm text-ink-2">
               <Tip>Stand side-on to the target, facing the camera.</Tip>
               <Tip>Phone or tablet upright (portrait): you fit head to feet.</Tip>
               <Tip>Bright light lets the camera run at 60 fps.</Tip>

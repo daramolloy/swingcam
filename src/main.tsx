@@ -3,6 +3,8 @@ import { createRoot } from "react-dom/client";
 import App from "./App.tsx";
 import { RangeLab } from "./ui/RangeLab.tsx";
 import "./index.css";
+import { browserUpdateEnv, startUpdates } from "./pwa/update.ts";
+import { setUpdateStatus } from "./pwa/updateStatus.ts";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
@@ -10,9 +12,9 @@ createRoot(document.getElementById("root")!).render(
   </StrictMode>,
 );
 
-// offline after the first load (production builds only; the dev server serves sw.js unprocessed)
-if (import.meta.env.PROD && "serviceWorker" in navigator) {
-  window.addEventListener("load", () => {
-    navigator.serviceWorker.register("./sw.js").catch((e) => console.warn("service worker", e));
-  });
+// offline after the first load, and updates that arrive (production builds only; the dev server
+// serves sw.js unprocessed)
+if (import.meta.env.PROD) {
+  const env = browserUpdateEnv(setUpdateStatus);
+  if (env) window.addEventListener("load", () => void startUpdates(env));
 }

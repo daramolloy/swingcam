@@ -651,11 +651,11 @@ export default function App() {
             <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="var(--accent)" strokeWidth="2" /><path d="M4 17c5-1 10-6 15-13" stroke="var(--accent)" strokeWidth="2" fill="none" strokeLinecap="round" style={{ filter: 'drop-shadow(0 0 4px rgb(45 212 191 / .8))' }} /></svg>
             <span className="hidden sm:inline font-semibold tracking-tight">swingcam</span>
           </div>
-          <div ref={badgeRef} data-testid="badge" role="status" aria-live="polite" className="px-2.5 h-7 inline-flex items-center rounded-full bg-white/15 backdrop-blur font-mono text-xs font-semibold tracking-wider shrink-0">
+          <div ref={badgeRef} data-testid="badge" role="status" aria-live="polite" className="px-3 h-8 inline-flex items-center rounded-full bg-white/15 backdrop-blur font-mono text-sm font-bold tracking-wider shrink-0">
             READY
           </div>
           {/* what the badge is waiting for, in words (written by the session, no React per frame) */}
-          <div ref={hintRef} data-testid="state-hint" className={`absolute left-2 sm:left-3 top-full -mt-1 max-w-[min(22rem,calc(100%-1rem))] px-2 py-0.5 rounded-md bg-bg/70 text-[11px] text-ink-2 truncate pointer-events-none empty:hidden ${status === 'live' ? '' : 'hidden'}`} />
+          <div ref={hintRef} data-testid="state-hint" className={`absolute left-2 sm:left-3 top-full -mt-1 max-w-[min(26rem,calc(100%-1rem))] px-2 py-0.5 rounded-md bg-bg/80 text-[13px] font-medium text-ink truncate pointer-events-none empty:hidden ${status === 'live' ? '' : 'hidden'}`} />
           <div className="flex-1" />
           <nav data-testid="nav" aria-label="Main" className="flex items-center gap-1 shrink-0">
             {hasInstallPrompt() && (
@@ -695,7 +695,7 @@ export default function App() {
             <button className="underline text-accent whitespace-nowrap" onClick={() => location.reload()}>My camera</button>
           </div>
         )}
-        <div data-testid="clubs" role="group" aria-label="Club" className="flex gap-1 min-w-0 overflow-x-auto no-scrollbar">
+        <div data-testid="clubs" role="group" aria-label="Club" className="flex gap-1 min-w-0 overflow-x-auto no-scrollbar max-sm:[mask-image:linear-gradient(to_right,black_88%,transparent)] max-sm:pr-6">
           {CLUBS.map((c) => (
             <button key={c.id} className="chip min-h-8 px-3 font-mono shrink-0" aria-pressed={settings.club === c.id} aria-label={c.name} onClick={() => setSettings({ club: c.id })}>
               {c.id}
@@ -770,7 +770,8 @@ export default function App() {
 
       {drill && <DrillHud run={drill} onEnd={endDrill} />}
 
-      {shot && confidence && !(showGuide && side === null) && !matTools && (
+      {/* not while a setup card shows: both sit bottom-left */}
+      {shot && confidence && !showGuide && !matTools && (
         <ShotHud shot={shot} units={units} confidence={confidence} onOpen={() => { setShowShot(true); setSide('shot'); }} onNotASwing={notASwing} />
       )}
 
@@ -865,8 +866,8 @@ export default function App() {
                 const h = installHint(caps, { standalone: caps.features.standalone, prompt: hasInstallPrompt() });
                 return h.kind === 'manual' ? <p data-testid="install-hint" className="mt-2 text-xs text-ink-3">{h.text}</p> : null;
               })()}
-              <button data-testid="start-pipeline" className="btn w-full mt-2" onClick={() => openPipeline()}>
-                Pipeline view (replay a diagnostics file)
+              <button data-testid="start-pipeline" className="w-full mt-1 min-h-11 text-sm text-ink-3 hover:text-ink-2 underline-offset-2 hover:underline" onClick={() => openPipeline()}>
+                For troubleshooting: replay a diagnostics file
               </button>
               <p data-testid="start-version" className="mt-3 text-[11px] text-ink-3 font-mono">{versionLabel()}{updateStatus ? ` · ${updateStatus}` : ''}</p>
             </>

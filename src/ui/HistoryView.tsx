@@ -33,7 +33,12 @@ export function HistoryView({ units, refresh, onClose }: { units: 'yards' | 'met
       }
     >
       <div className="space-y-3 text-sm">
-      <svg data-testid="dispersion" viewBox={`0 0 ${W} ${H}`} className="w-full rounded-xl bg-sunk border border-line" role="img" aria-label="Dispersion: carry against offline, one dot per shot">
+      {shots.length === 0 && (
+        <p data-testid="history-empty" className="rounded-xl bg-sunk border border-line p-4 text-ink-2">
+          No shots yet. Swing on the mat: every shot lands here, kept on this device only.
+        </p>
+      )}
+      <svg data-testid="dispersion" style={shots.length === 0 ? { display: 'none' } : undefined} viewBox={`0 0 ${W} ${H}`} className="w-full rounded-xl bg-sunk border border-line" role="img" aria-label="Dispersion: carry against offline, one dot per shot">
         <line x1={W / 2} x2={W / 2} y1={10} y2={H - 20} stroke="var(--accent)" strokeOpacity={0.45} strokeDasharray="4 4" />
         {[0.25, 0.5, 0.75, 1].map((k) => (
           <g key={k}>
@@ -46,7 +51,7 @@ export function HistoryView({ units, refresh, onClose }: { units: 'yards' | 'met
         ))}
         <text x={W / 2} y={H - 6} fill="var(--ink-3)" fontSize={10} textAnchor="middle">offline (L / R)</text>
       </svg>
-      <table className="w-full text-xs tabular-nums">
+      <table className="w-full text-xs tabular-nums" style={shots.length === 0 ? { display: 'none' } : undefined}>
         <thead className="text-ink-3">
           <tr><th className="text-left">Club</th><th>n</th><th>Carry ~</th><th>Offline ~</th><th>Spread</th><th>Tempo</th></tr>
         </thead>

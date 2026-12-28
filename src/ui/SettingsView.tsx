@@ -31,6 +31,23 @@ export function SettingsView({ s, set, onClose, onMatDebug, onSaveDiagnostics, u
       <Row label={`Height ${s.heightCm} cm`}>
         <input aria-label="Height" type="range" min={140} max={210} value={s.heightCm} onChange={(e) => set({ heightCm: Number(e.target.value) })} className="w-full accent-[var(--accent)]" />
       </Row>
+      <Row label="Camera (applies at the next start)">
+        <Seg value={s.camera} options={[['front', 'Front'], ['rear', 'Rear (best accuracy)']]} onChange={(v) => set({ camera: v })} />
+      </Row>
+      <Row label="Spoken results (rear camera)">
+        <Seg value={s.callouts ? 'on' : 'off'} options={[['on', 'On'], ['off', 'Off']]} onChange={(v) => set({ callouts: v === 'on' })} />
+      </Row>
+      <Row label="Address chime">
+        <Seg value={s.chime ? 'on' : 'off'} options={[['on', 'On'], ['off', 'Off']]} onChange={(v) => set({ chime: v === 'on' })} />
+      </Row>
+      <Row label="Swing detection">
+        <Seg value={s.swingSensitivity} options={[['strict', 'Strict'], ['normal', 'Normal'], ['relaxed', 'Relaxed']]} onChange={(v) => set({ swingSensitivity: v })} />
+        <p className="text-xs text-ink-3 mt-1">Relaxed if real swings are missed; strict if walking about counts as swings.</p>
+      </Row>
+      <Row label="Mat">
+        <Seg value={s.matMode} options={[['mat', 'Divot mat'], ['noMat', 'No mat']]} onChange={(v) => set({ matMode: v })} />
+        {s.matMode === 'noMat' && <p className="text-xs text-neutral-400 mt-1">Tempo, sway, hand and club speed from the wrists and a modelled flight; low point and path need the mat.</p>}
+      </Row>
       <Row label="Mat size (cm)">
         <div className="flex flex-wrap gap-2 items-center">
           <input aria-label="mat width" type="number" min={30} max={200} value={s.matWidthCm} onChange={(e) => set({ matWidthCm: Number(e.target.value) || 60, ballLineCm: Math.min(s.ballLineCm, Number(e.target.value) || 60) })} className="w-20 h-9 px-2 rounded-lg bg-white/10 border border-line" />
@@ -42,13 +59,26 @@ export function SettingsView({ s, set, onClose, onMatDebug, onSaveDiagnostics, u
       <Row label={`Ball line ${s.ballLineCm.toFixed(0)} cm along the mat${s.ballLineCm === s.matWidthCm / 2 ? ' (centre)' : ''}`}>
         <input aria-label="Ball line" type="range" min={0} max={s.matWidthCm} step={0.5} value={s.ballLineCm} onChange={(e) => set({ ballLineCm: Number(e.target.value) })} className="w-full accent-[var(--accent)]" />
       </Row>
-      <Row label="Mat">
-        <Seg value={s.matMode} options={[['mat', 'Divot mat'], ['noMat', 'No mat']]} onChange={(v) => set({ matMode: v })} />
-        {s.matMode === 'noMat' && <p className="text-xs text-neutral-400 mt-1">Tempo, sway, hand and club speed from the wrists and a modelled flight; low point and path need the mat.</p>}
+      <Row label="Carry calibration">
+        <div className="flex flex-wrap gap-1 text-xs">
+          {Object.entries(s.calibration).length === 0 && <span className="text-ink-3">none yet (use “This carried …” after a shot)</span>}
+          {Object.entries(s.calibration).map(([club, k]) => (
+            <span key={club} className="chip min-h-7 font-mono">{club} × {k!.toFixed(2)}</span>
+          ))}
+          {Object.entries(s.calibration).length > 0 && (
+            <button className="btn h-7 min-h-7 text-xs" onClick={() => set({ calibration: {} })}>Reset</button>
+          )}
+        </div>
       </Row>
+      {onRerunSetup && (
+        <Row label="Setup guide">
+          <button className="btn" onClick={onRerunSetup}>Run the setup guide again</button>
+        </Row>
+      )}
+      <h3 data-testid="settings-advanced" className="pt-3 border-t border-line text-xs font-semibold uppercase tracking-wider text-ink-3">Advanced (troubleshooting)</h3>
       <Row label="Custom mat colour">
         <div className="flex gap-2 items-center text-xs">
-          <span className="text-neutral-400">{s.customMat ? 'Custom (learned from a tap)' : 'Green-and-white (default). Tap the mat in the Mat editor to learn another colour.'}</span>
+          <span className="text-neutral-400">{s.customMat ? 'Custom (learned from a tap)' : 'Green-and-white (default). Tap the mat in the live mat tools (Pipeline › Mat) to learn another colour.'}</span>
           {s.customMat && <button className="px-2 py-0.5 rounded bg-white/15" onClick={() => set({ customMat: null })}>Use default</button>}
         </div>
       </Row>
@@ -65,41 +95,12 @@ export function SettingsView({ s, set, onClose, onMatDebug, onSaveDiagnostics, u
         </div>
         <div className="flex flex-wrap gap-2 pt-1">
           <button className="btn h-8 min-h-8 text-xs" onClick={() => set({ matColor: DEFAULT_MAT_COLOR })}>Defaults (green mat)</button>
-          {onMatDebug && <button className="btn h-8 min-h-8 text-xs" onClick={onMatDebug}>Mat debug / learn from a tap</button>}
-        </div>
-      </Row>
-      <Row label="Swing detection">
-        <Seg value={s.swingSensitivity} options={[['strict', 'Strict'], ['normal', 'Normal'], ['relaxed', 'Relaxed']]} onChange={(v) => set({ swingSensitivity: v })} />
-        <p className="text-xs text-ink-3 mt-1">Relaxed if real swings are missed; strict if walking about counts as swings.</p>
-      </Row>
-      <Row label="Address chime">
-        <Seg value={s.chime ? 'on' : 'off'} options={[['on', 'On'], ['off', 'Off']]} onChange={(v) => set({ chime: v === 'on' })} />
-      </Row>
-      <Row label="Camera (applies at the next start)">
-        <Seg value={s.camera} options={[['front', 'Front'], ['rear', 'Rear (best accuracy)']]} onChange={(v) => set({ camera: v })} />
-      </Row>
-      <Row label="Spoken results (rear camera)">
-        <Seg value={s.callouts ? 'on' : 'off'} options={[['on', 'On'], ['off', 'Off']]} onChange={(v) => set({ callouts: v === 'on' })} />
-      </Row>
-      <Row label="Carry calibration">
-        <div className="flex flex-wrap gap-1 text-xs">
-          {Object.entries(s.calibration).length === 0 && <span className="text-ink-3">none yet (use “This carried …” after a shot)</span>}
-          {Object.entries(s.calibration).map(([club, k]) => (
-            <span key={club} className="chip min-h-7 font-mono">{club} × {k!.toFixed(2)}</span>
-          ))}
-          {Object.entries(s.calibration).length > 0 && (
-            <button className="btn h-7 min-h-7 text-xs" onClick={() => set({ calibration: {} })}>Reset</button>
-          )}
+          {onMatDebug && <button className="btn h-8 min-h-8 text-xs" onClick={onMatDebug}>Live mat tools (learn from a tap)</button>}
         </div>
       </Row>
       {onSaveSession && (
         <Row label="Session file">
           <button data-testid="save-session" className="btn" onClick={onSaveSession}>Save the last swing (frames + analysis)</button>
-        </Row>
-      )}
-      {onRerunSetup && (
-        <Row label="Setup guide">
-          <button className="btn" onClick={onRerunSetup}>Run the setup guide again</button>
         </Row>
       )}
       <Row label="Version">

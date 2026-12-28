@@ -140,7 +140,7 @@ export function PipelineView(props: {
           <span className="px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 text-sm font-semibold">No broken stage</span>
         ) : null}
         <button className="px-3 py-1 rounded-full bg-white/10 text-sm" onClick={() => props.onSave(input)}>Save diagnostics</button>
-        <button data-testid="pipeline-close" className="w-8 h-8 rounded-full bg-white/10" onClick={props.onClose}>✕</button>
+        <button data-testid="pipeline-close" aria-label="Close" className="w-11 h-11 rounded-full bg-white/10" onClick={props.onClose}>✕</button>
       </header>
 
       <div className="flex-1 min-h-0 flex flex-col md:flex-row portrait:flex-col">

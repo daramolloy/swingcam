@@ -103,6 +103,11 @@ input, select, textarea { -webkit-user-select: text; user-select: text; }
     transition: background-color 150ms, color 150ms;
   }
   .chip[aria-pressed="true"] { background: var(--accent); color: #042f2e; }
+  /* touch screens: every tap target at least 44 px high (icon buttons keep their 40 px width so
+     the phone top bar still fits) */
+  @media (pointer: coarse) {
+    .btn, .chip { min-height: 2.75rem !important; }
+  }
   .label { font-size: 0.6875rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); font-weight: 600; }
   .bignum { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-weight: 700; letter-spacing: -0.03em; line-height: 1; }
   .glow-text { color: var(--accent); text-shadow: 0 0 18px rgb(45 212 191 / 0.45); }

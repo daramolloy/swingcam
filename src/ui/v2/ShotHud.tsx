@@ -31,8 +31,9 @@ export function ShotHud({ shot, units, confidence, onOpen, onNotASwing }: { shot
           <Metric label="Sway" value={Math.abs(shot.swayHeadCm).toFixed(0)} unit="cm" badge={badgeFor('sway', ctx)} />
         </div>
       </div>
-      <div className="mt-3 flex items-center gap-3">
-        <div className="flex-1 min-w-0"><ConfidenceBar c={confidence} /></div>
+      {/* phone: the confidence bar on its own line, the two buttons under it */}
+      <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
+        <div className="basis-full sm:basis-0 sm:flex-1 min-w-0"><ConfidenceBar c={confidence} /></div>
         {onNotASwing && <button data-testid="not-a-swing" className="btn" onClick={onNotASwing} title="Drop this shot from history and wait for the next address">Not a swing</button>}
         <button className="btn" onClick={onOpen}>Shot details</button>
       </div>

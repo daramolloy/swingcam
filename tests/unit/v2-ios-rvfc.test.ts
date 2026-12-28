@@ -20,6 +20,17 @@ describe('rVFC callbacks without a moving frame key', () => {
     expect(c.source).toBe('timer');
   });
 
+  it('does not switch after one long callback (a first GPU pose call) while the video plays', () => {
+    const c = new FrameClock(true);
+    c.frame(0, 1);
+    c.done(5800); // the GPU warm-up blocked for 5.8 s
+    expect(c.watchdog(5801, 0, { playing: true })).toBe(false);
+    expect(c.frame(5810, 2)).not.toBeNull();
+    c.done(5830);
+    expect(c.watchdog(6300, 0, { playing: true })).toBe(false);
+    expect(c.source).toBe('rvfc');
+  });
+
   it('counts each callback when the key is a callback sequence (what the engine passes)', () => {
     const c = new FrameClock(true);
     let n = 0;

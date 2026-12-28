@@ -55,6 +55,8 @@ export type DebugInfo = {
 export const POSE_STALL_MS = 1500;
 /** The watchdog's smaller pose input (long side, px). */
 export const POSE_SMALL_INPUT = 256;
+/** ... and at least this many frames without a pose result. */
+export const POSE_STALL_FRAMES = 10;
 
 export function frameKey(v: HTMLVideoElement): number {
   const n = v.getVideoPlaybackQuality?.().totalVideoFrames ?? 0;
@@ -85,6 +87,8 @@ export class Engine {
   private detectFails = 0;
   /** pose watchdog: when pose last returned, whether a new landmarker is being made, steps taken */
   private lastPoseOkAt = 0;
+  /** frames that reached process() since the last pose result (a slow pose still returns every call) */
+  private framesSincePose = 0;
   private recovering = false;
   private loopKickAt = 0;
   /** input cap after the watchdog's last step (smaller input), 0 = none */
@@ -234,7 +238,9 @@ export class Engine {
       this.schedule();
       return;
     }
-    if (lastFrame !== null && now - lastFrame < POSE_STALL_MS && this.lastPoseOkAt > 0 && now - this.lastPoseOkAt > POSE_STALL_MS)
+    // frames keep coming but pose gives nothing back: both for a while (adaptive quality runs pose
+    // on every 2nd or 3rd frame, and a slow pose call still returns, so this is not just slowness)
+    if (lastFrame !== null && now - lastFrame < POSE_STALL_MS && this.lastPoseOkAt > 0 && now - this.lastPoseOkAt > POSE_STALL_MS && this.framesSincePose >= POSE_STALL_FRAMES)
       this.recoverPose(`no pose result for ${((now - this.lastPoseOkAt) / 1000).toFixed(1)} s`);
   }
 
@@ -262,6 +268,7 @@ export class Engine {
       // nothing smaller to try; say so once per stall and wait for the next one
       this.note(`${reason} on ${cur} at ${size} px: no further step`);
       this.lastPoseOkAt = performance.now();
+      this.framesSincePose = 0;
       return;
     }
     this.note(`${reason} on ${cur} at ${size} px: new landmarker on the CPU (WASM) at ${next} px`);
@@ -286,6 +293,7 @@ export class Engine {
       .finally(() => {
         this.recovering = false;
         this.lastPoseOkAt = performance.now();
+        this.framesSincePose = 0;
       });
   }
 
@@ -447,6 +455,7 @@ export class Engine {
     if (!w || !h) return;
     const d = this.debug;
     d.camera.frames++;
+    this.framesSincePose++;
     const at = performance.now();
     d.camera.lastFrameAtMs = at;
     this.consumed.tick(at);
@@ -461,6 +470,7 @@ export class Engine {
     if (this.poseOverride) {
       lms = this.poseOverride(video);
       this.lastPoseOkAt = performance.now();
+      this.framesSincePose = 0;
     } else if (!this.pose) lms = null;
     else {
       let r;
@@ -468,6 +478,7 @@ export class Engine {
         r = this.pose.detect(video, nowMs);
         this.detectFails = 0;
         this.lastPoseOkAt = performance.now();
+        this.framesSincePose = 0;
       } catch (e) {
         // keep the frame loop and the swing buffer going; say why pose has nothing
         const m = e instanceof Error ? e.message : String(e);

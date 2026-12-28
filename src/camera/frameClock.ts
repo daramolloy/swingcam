@@ -30,6 +30,9 @@ export class FrameClock {
   /** end of the last frame callback (processing a frame can block for a long time: pose warm-up) */
   private lastDoneMs = -1;
   private lastT = -Infinity;
+  /** callbacks since the last new frame that brought nothing new, and when the latest came */
+  private repeats = 0;
+  private lastRepeatMs = -1;
   /** watchdog: last currentTime it saw, and when it changed */
   private wdTime = NaN;
   private wdChangedMs = -1;
@@ -45,7 +48,12 @@ export class FrameClock {
    * not a new frame.
    */
   frame(nowMs: number, mediaTime: number, captureTime?: number): number | null {
-    if (mediaTime === this.lastMedia) return null;
+    if (mediaTime === this.lastMedia) {
+      this.repeats++;
+      this.lastRepeatMs = nowMs;
+      return null;
+    }
+    this.repeats = 0;
     this.lastMedia = mediaTime;
     this.frames++;
     this.lastNewMs = nowMs;
@@ -121,7 +129,8 @@ export class FrameClock {
     // neither the decoded-frame counter nor currentTime moves, so polling would see nothing
     // either. The video plays with data: go straight to the timer (the engine checks pixels).
     // rVFC keeps calling back but nothing counts as new (a frame key that never changes): timer
-    if (video.playing && this.lastNewMs >= 0 && nowMs - this.lastNewMs >= TIMER_AFTER_MS && this.lastDoneMs >= 0 && nowMs - this.lastDoneMs < STALL_MS) {
+    // (repeated callbacks, not one long one: a first pose call can block for seconds)
+    if (video.playing && this.lastNewMs >= 0 && nowMs - this.lastNewMs >= TIMER_AFTER_MS && this.repeats >= 10 && nowMs - this.lastRepeatMs < STALL_MS) {
       this.source = 'timer';
       return true;
     }

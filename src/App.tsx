@@ -209,8 +209,9 @@ export default function App() {
       setConfidence(conf);
       setShotCount(shotsRef.current);
       setShowShot(true);
-      // a running drill keeps the view on the camera; otherwise open the shot panel
-      if (!drillRef.current) setSide('shot');
+      // open the shot panel, unless a drill is running (keep the camera in view) or the user has
+      // another panel open (a shot must not pull Settings or Stats away mid-tap)
+      if (!drillRef.current) setSide((cur) => (cur === null || cur === 'shot' ? 'shot' : cur));
       const ds: DrillShot = { lowPointCm: d?.found ? d.lowPointCm! : null, tempo: s.tempo, shape: l.shape, swayHeadCm: s.swayHeadCm, carryM: f.carryM };
       const cur = drillRef.current;
       if (cur && !cur.run.done) {

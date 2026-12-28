@@ -6,6 +6,12 @@ import { SwingStateMachine, type SwingEvent, type SwingState, type SwingTiming }
 import type { Engine, FrameCtx } from './engine.ts';
 
 export const REPLAY_SECONDS = 2.0;
+/** Memory: the two replay rings are 2 x (seconds x fps + 1) canvases of REPLAY_WIDTH. They are sized
+ *  by the camera's own rate (30 fps: half the slots of 60), clamped to 15-60, and freed by dispose()
+ *  (iOS WebKit caps the total canvas memory of a page). */
+export function ringFpsFor(cameraFps: number) {
+  return Math.max(15, Math.min(60, Math.round(cameraFps || 60)));
+}
 const REPLAY_WIDTH = 384;
 
 export type ReplaySlot = { canvas: HTMLCanvasElement; lms: Float32Array; has: boolean };
@@ -89,8 +95,13 @@ export class SwingSession {
     return out;
   }
 
-  constructor(engine: Engine, hooks: SessionHooks, handedness: 'right' | 'left' = 'right') {
+  private replaySeconds: number;
+  private ringFps: number;
+
+  constructor(engine: Engine, hooks: SessionHooks, handedness: 'right' | 'left' = 'right', opts: { replaySeconds?: number; cameraFps?: number } = {}) {
     this.engine = engine;
+    this.replaySeconds = opts.replaySeconds ?? REPLAY_SECONDS;
+    this.ringFps = ringFpsFor(opts.cameraFps ?? 60);
     this.hooks = hooks;
     this.machine = new SwingStateMachine({ handedness });
     engine.onFrame((f) => this.frame(f));
@@ -104,7 +115,7 @@ export class SwingSession {
 
   private makeRing(w: number, h: number) {
     const rh = Math.round((REPLAY_WIDTH * h) / w);
-    return new FrameRing<ReplaySlot>(REPLAY_SECONDS, 60, () => {
+    return new FrameRing<ReplaySlot>(this.replaySeconds, this.ringFps, () => {
       const canvas = document.createElement('canvas');
       canvas.width = REPLAY_WIDTH;
       canvas.height = rh;
@@ -124,12 +135,24 @@ export class SwingSession {
     return { t, image: ctx.getImageData(0, 0, c.width, c.height) };
   }
 
+  /** Free the replay canvases (a 0x0 canvas releases its backing store at once, also on iOS). */
+  dispose() {
+    for (const r of [this.live, this.spare]) r?.forEachSlot((s) => {
+      s.canvas.width = 0;
+      s.canvas.height = 0;
+    });
+    this.live = this.spare = null;
+    this.grab.width = this.grab.height = 0;
+  }
+
   private frame(f: FrameCtx) {
     if (f.w !== this.w || f.h !== this.h || !this.live) {
       this.w = f.w;
       this.h = f.h;
+      this.dispose();
       this.live = this.makeRing(f.w, f.h);
       this.spare = this.makeRing(f.w, f.h);
+      this.engine.debug.memory = { ringSlots: this.live.capacity + this.spare.capacity, ringFps: this.ringFps, replaySeconds: this.replaySeconds };
       (this.machine.opts as { aspect: number }).aspect = f.w / f.h;
     }
     const lms = f.landmarks;

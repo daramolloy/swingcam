@@ -1,9 +1,13 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App.tsx";
+import { initPwa } from "./device/pwa.ts";
 import "./index.css";
 import { browserUpdateEnv, startUpdates } from "./pwa/update.ts";
 import { setUpdateStatus } from "./pwa/updateStatus.ts";
+
+// install prompt and service worker status (src/device/pwa.ts)
+initPwa(import.meta.env.PROD);
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

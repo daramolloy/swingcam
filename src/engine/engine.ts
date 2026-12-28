@@ -4,11 +4,17 @@
 // hears about discrete events (a finished shot).
 // The probe text is written by a 500 ms watchdog timer on the wall clock, not by the frame loop,
 // so it keeps updating (and says 'video paused' / 'no new frames') when frames stop arriving.
+// Adaptive quality (perf/quality.ts) lowers the pose input size, then the pose rate (pose on every
+// 2nd or 3rd frame; the other frames are skipped entirely) when pose cannot keep up with the camera.
+// Hidden page: pose and hooks pause (battery). A low battery (where getBattery exists) caps quality.
 import { FrameClock, type FrameSource } from '../camera/frameClock.ts';
 import { DelegateChooser, type ChooserMode } from '../pose/delegateChooser.ts';
-import { createPose, type Landmark, type PoseRunner } from '../pose/pose.ts';
+import { createPose, createStubPose, type Landmark, type PoseRunner } from '../pose/pose.ts';
 import { APP_VERSION, versionLabel } from '../version.ts';
 import { readBarcode } from './barcode.ts';
+import type { DeviceCaps, Profile } from '../device/caps.ts';
+import { pwaStatus } from '../device/pwa.ts';
+import { AdaptiveQuality } from '../perf/quality.ts';
 import { drawSkeleton } from './skeleton.ts';
 
 export type EngineDom = {
@@ -22,12 +28,17 @@ export type FrameCtx = { tS: number; landmarks: Landmark[] | null; video: HTMLVi
 export type FrameHook = (f: FrameCtx) => void;
 
 export type DebugInfo = {
-  camera: { width: number; height: number; fps: number; frames: number; settingsFps: number };
+  camera: { width: number; height: number; fps: number; frames: number; settingsFps: number; facing: string; attempts: number; label: string; sourceFps: number };
   pose: { frames: number; detected: number; delegate: string; ms: number; warmupMs: number; gpuMs: number | null; cpuMs: number | null; summary: string };
   video: { state: string; source: FrameSource; paused: boolean; readyState: number; frames: number; lastFrameAgeMs: number | null; rvfc: boolean };
   version: string;
   errors: string[];
   state: string;
+  device: { os: string; browser: string; engine: string; mobile: boolean; features: object; profile: Profile | null } | null;
+  quality: { adaptive: boolean; level: number; inputMax: number; stride: number; meanMs: number; budgetMs: number; changes: number; floor: number };
+  memory: { ringSlots: number; ringFps: number; replaySeconds: number };
+  power: { paused: boolean; wakeLock: string; battery: string };
+  pwa: typeof pwaStatus;
   [k: string]: unknown;
 };
 
@@ -52,6 +63,16 @@ export class Engine {
   private loopGen = 0;
   private hooks: FrameHook[] = [];
   private watchdog = 0;
+  readonly quality: AdaptiveQuality;
+  readonly profile: Profile | null;
+  /** adapt quality (off for stepped test clips, which must run pose on every frame, and ?quality=off) */
+  private adaptive = true;
+  private paused = false;
+  private frameNo = 0;
+  /** decoded-frame counter at the last watchdog tick, for the camera's own delivery rate */
+  private decoded = { n: -1, t: 0 };
+  /** camera delivery rate (fps), independent of how fast frames are processed */
+  sourceFps = 0;
   /** Replaces pose detection (tests); returns landmarks for the current frame. */
   poseOverride: ((video: HTMLVideoElement) => Landmark[] | null) | null = null;
   lastLandmarks: Landmark[] | null = null;
@@ -59,16 +80,25 @@ export class Engine {
   /** ?trace=1 (tests): per-frame clip index and hand position. */
   trace: { i: number; t: number; hx: number; hy: number }[] | null = null;
 
-  constructor(dom: EngineDom) {
+  constructor(dom: EngineDom, device: { caps: DeviceCaps; profile: Profile } | null = null) {
     this.dom = dom;
+    this.profile = device?.profile ?? null;
+    this.quality = new AdaptiveQuality({ start: this.profile?.startLevel ?? 0 });
+    const c = device?.caps;
     this.debug = {
-      camera: { width: 0, height: 0, fps: 0, frames: 0, settingsFps: 0 },
+      camera: { width: 0, height: 0, fps: 0, frames: 0, settingsFps: 0, facing: '', attempts: 0, label: '', sourceFps: 0 },
       pose: { frames: 0, detected: 0, delegate: '', ms: 0, warmupMs: 0, gpuMs: null, cpuMs: null, summary: '' },
       video: { state: 'no frames yet', source: 'rvfc', paused: true, readyState: 0, frames: 0, lastFrameAgeMs: null, rvfc: false },
       version: APP_VERSION.sha,
       errors: [],
       state: 'IDLE',
+      device: c ? { os: c.os, browser: c.browser, engine: c.engine, mobile: c.mobile, features: c.features, profile: this.profile } : null,
+      quality: { adaptive: true, level: 0, inputMax: 0, stride: 1, meanMs: 0, budgetMs: 0, changes: 0, floor: 0 },
+      memory: { ringSlots: 0, ringFps: 0, replaySeconds: 0 },
+      power: { paused: false, wakeLock: 'none', battery: 'unknown' },
+      pwa: pwaStatus,
     };
+    this.syncQuality();
     (window as unknown as { __swingcam: DebugInfo }).__swingcam = this.debug;
   }
 
@@ -86,7 +116,12 @@ export class Engine {
     // the GPU steady state is slow (see DelegateChooser)
     const forced: ChooserMode = q === 'CPU' ? 'CPU' : q === 'GPU' ? 'GPU' : 'auto';
     this.mode = mode;
-    this.pose = await createPose(forced === 'CPU' ? 'CPU' : 'GPU', mode);
+    // the device profile picks the first delegate (Firefox or no WebGL2: CPU)
+    const prefer = forced === 'auto' ? (this.profile?.delegate ?? 'GPU') : forced;
+    this.adaptive = !this.stepFps && new URLSearchParams(location.search).get('quality') !== 'off';
+    this.debug.quality.adaptive = this.adaptive;
+    this.pose = new URLSearchParams(location.search).has('posestub') ? createStubPose(prefer, this.quality.current.inputMax) : await createPose(prefer, mode, this.quality.current.inputMax);
+    this.watchBattery();
     this.chooser = new DelegateChooser(forced, this.pose.delegate);
     this.debug.pose.delegate = this.pose.delegate + ' ' + mode;
     if (new URLSearchParams(location.search).has('trace')) this.debug.trace = this.trace = [];
@@ -108,6 +143,15 @@ export class Engine {
       this.schedule();
     }
     const d = this.debug;
+    // The camera's delivery rate from the decoded-frame counter (not the processing rate, which
+    // drops when pose blocks the loop and would make the quality budget chase itself).
+    const n = v.getVideoPlaybackQuality?.().totalVideoFrames ?? 0;
+    if (n > 0 && this.decoded.n >= 0 && n > this.decoded.n && now > this.decoded.t) {
+      const r = ((n - this.decoded.n) * 1000) / (now - this.decoded.t);
+      this.sourceFps = this.sourceFps ? 0.7 * this.sourceFps + 0.3 * r : r;
+    }
+    if (n > 0) this.decoded = { n, t: now };
+    d.camera.sourceFps = this.sourceFps;
     const state = this.stepFps ? 'ok' : c.state(now, v.paused);
     const rvfc = 'requestVideoFrameCallback' in v;
     const age = c.lastFrameAgeMs(now);
@@ -118,12 +162,15 @@ export class Engine {
     const cam = state === 'ok' ? `${d.camera.fps.toFixed(1)} fps` : `0 fps — ${state}${state === 'video paused' ? ' (tap here)' : ''}`;
     const src = c.source === 'rvfc' ? '' : c.source === 'timer' ? ' · timer' : ' · polled';
     const err = d.errors.length ? `\nerror: ${d.errors[d.errors.length - 1]}` : '';
+    const q = this.quality.current;
+    const ql = this.adaptive ? ` · L${this.quality.level} ${q.inputMax}px${q.stride > 1 ? ` 1/${q.stride}` : ''}` : '';
+    const pz = this.paused ? ' · paused (hidden)' : '';
     const ageText = age === null ? 'none yet' : age < 10_000 ? `${age.toFixed(0)} ms ago` : `${(age / 1000).toFixed(0)} s ago`;
     this.dom.probe.textContent =
       `${versionLabel()}\n` +
       `${w}×${h} · ${cam} (asked ${asked})${src}\n` +
       `frames ${c.frames} · last ${ageText} · readyState ${v.readyState} · ${v.paused ? 'paused' : 'playing'} · rVFC ${rvfc ? 'yes' : 'no'}\n` +
-      `pose ${ch.describe()}${err}`;
+      `pose ${ch.describe()}${ql}${pz}${err}`;
     this.dom.probe.dataset.video = state;
   }
 
@@ -148,6 +195,8 @@ export class Engine {
         }
         this.pose?.close();
         this.pose = p;
+        p.setMaxSide(this.quality.current.inputMax);
+        this.quality.reset();
         this.chooser?.switched(to);
         this.debug.pose.delegate = to + ' ' + this.mode;
       })
@@ -178,6 +227,42 @@ export class Engine {
       this.process((k * 1000) / fps);
     }
     this.debug.stepDone = true;
+  }
+
+  /** Hidden page: skip pose and hooks (battery); the camera keeps running so resuming is instant. */
+  setPaused(p: boolean) {
+    this.paused = p;
+    this.debug.power.paused = p;
+  }
+
+  private syncQuality() {
+    const q = this.quality, dq = this.debug.quality;
+    dq.level = q.level;
+    dq.inputMax = q.current.inputMax;
+    dq.stride = q.current.stride;
+    dq.meanMs = q.lastMeanMs;
+    dq.budgetMs = q.budgetMs;
+    dq.changes = q.changes;
+    dq.floor = q.floor;
+  }
+
+  /** Battery saver where the Battery Status API exists (Chromium): below 20 % and unplugged, cap quality at level 2. */
+  private watchBattery() {
+    const nav = navigator as Navigator & { getBattery?: () => Promise<EventTarget & { level: number; charging: boolean }> };
+    nav.getBattery?.()
+      .then((b) => {
+        const upd = () => {
+          const low = !b.charging && b.level < 0.2;
+          this.quality.setFloor(low ? 2 : 0);
+          this.pose?.setMaxSide(this.quality.current.inputMax);
+          this.debug.power.battery = `${Math.round(b.level * 100)}%${b.charging ? ' charging' : ''}${low ? ' (saver)' : ''}`;
+          this.syncQuality();
+        };
+        upd();
+        b.addEventListener('levelchange', upd);
+        b.addEventListener('chargingchange', upd);
+      })
+      .catch(() => {});
   }
 
   stop() {
@@ -224,6 +309,9 @@ export class Engine {
     d.camera.frames++;
     d.camera.width = w;
     d.camera.height = h;
+    if (this.paused) return;
+    // adaptive quality: at stride > 1 the frames between pose calls are skipped entirely
+    if (this.adaptive && !this.poseOverride && !this.quality.shouldRunPose(this.frameNo++)) return;
     // pose on the unmirrored frame
     let lms: Landmark[] | null;
     if (this.poseOverride) lms = this.poseOverride(video);
@@ -233,6 +321,12 @@ export class Engine {
       const ch = this.chooser!;
       const to = ch.record(r.ms);
       if (to) this.switchDelegate(to);
+      if (this.adaptive) {
+        const now = performance.now();
+        // budget from the camera's rate: decoded frames, else the track's frame rate, else 30
+        if (this.quality.record(now, r.ms, this.sourceFps || this.settingsFps || 30)) this.pose.setMaxSide(this.quality.current.inputMax);
+        this.syncQuality();
+      }
       const t = ch.timing[ch.current];
       d.pose.ms = t.steadyMs ?? r.ms;
       d.pose.warmupMs = t.warmupMs ?? 0;

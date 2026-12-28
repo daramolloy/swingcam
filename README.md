@@ -121,6 +121,43 @@ relay's certificate by opening the relay address once. `npm run relay` runs it f
   273 yd (published 275).
 - **Range**: Three.js flat range with yardage flags and a glowing arc, rendered on demand.
 
+## Devices and browsers
+
+One codebase for phones, tablets and laptops. Front camera by default; **Rear camera (best
+accuracy)** on the start card or in Settings asks for 1920x1080 at 60 fps from the back camera, does
+not mirror the preview, speaks each result (Web Speech) and shows it large after the swing, because
+you cannot read the screen from the mat. If there is no rear camera (a laptop), it falls back to the
+front one and says so. Camera requests use only `ideal` resolution and frame rate and step down
+through looser constraints to `video: true`, so every browser gets a camera.
+
+The pose loop adapts to the device: the long side of the image handed to the pose model goes
+640 → 512 → 384 → 256 px, then pose runs on every 2nd or 3rd frame, whenever the measured pose time
+does not fit the camera's frame interval (and back up when it does). The probe shows the level
+(`L0 640px` … `L5 256px 1/3`). Pose pauses while the page is hidden, the screen is kept awake while a
+session is live, and below 20 % battery (unplugged, where the browser exposes it) quality is capped.
+The replay buffers are sized in seconds at the camera's own rate (2 s; 1.5 s on 2 GB devices).
+
+| Platform | Engine | Camera start | Frame callback | Pose delegate (first) | Install (PWA) | Notes |
+|---|---|---|---|---|---|---|
+| iPad / iPhone, Safari 16.4+ | WebKit | tap **Start** (camera, audio, speech need the tap); `playsinline`, muted | `requestVideoFrameCallback` (15.4+), polling fallback | GPU (WebGL2), auto CPU if slow | Share → Add to Home Screen | every iOS browser (Chrome, Firefox, Edge) is WebKit and behaves the same; turn off Center Stage; dim light can drop to 30 fps; wake lock from 16.4 |
+| Android, Chrome / Edge / Samsung | Blink | tap Start | `requestVideoFrameCallback` | GPU, auto CPU if slow | Install button (beforeinstallprompt) | low-memory phones start one quality level down; battery saver works here |
+| Android, Firefox | Gecko | tap Start | `requestVideoFrameCallback` (132+), polling before | CPU (WASM) | menu → Install | MediaPipe's WebGL path is slow on Firefox; see the Firefox note below |
+| Windows / macOS / Linux, Chrome and Edge | Blink | click Start | `requestVideoFrameCallback` | GPU, auto CPU if slow | Install button in the app or address bar | rear mode falls back to the webcam |
+| Windows / macOS / Linux, Firefox | Gecko | click Start | `requestVideoFrameCallback` (132+), polling before | CPU (WASM) | not installable on desktop | no battery info; see the Firefox note below |
+| macOS, Safari 17+ | WebKit | click Start | `requestVideoFrameCallback` | GPU, auto CPU if slow | File → Add to Dock | |
+
+Updates (all platforms): a new build takes over as soon as it is cached and the page reloads once
+(see *Troubleshooting on the device*); offline after the first load (all files are precached).
+
+**Firefox note (known issue).** In headless Firefox 162 (the Playwright build, software WebGL) the
+MediaPipe pose graph aborts on every call (`Check failed: delegate_graph_context`), also on the CPU
+delegate, so no pose runs there; the camera, frames, quality and PWA work. It is not yet checked
+on a desktop Firefox with a real GPU.
+
+Tested headless by `tests/e2e/v2-devices.spec.ts` in Chromium, WebKit and Firefox (where Playwright
+has them installed) with a canvas fake camera that offers a front and a rear camera. Real devices
+still need a manual check; the table is what the code does, from the platform documentation.
+
 ## Troubleshooting on the device
 
 - **Which build is running?** The probe panel (first line), the start screen and Settings → Version
@@ -234,7 +271,9 @@ scripts).
 ```bash
 npm install          # also copies the MediaPipe WASM and OpenCV.js into public/ (scripts/copy-assets.mjs)
 npm run dev          # https://<your LAN IP>:5175/ with a self-signed certificate
-npm test             # unit tests (vitest), relay test (python3), production build, headless Chromium tests (Playwright)
+npm test             # unit tests (vitest), relay test (python3), production build, headless Playwright tests
+                     # (Chromium; the device spec also in WebKit and Firefox where installed, port 5261)
+npx playwright install webkit firefox   # optional; without sudo for system libraries: bash scripts/webkit-libs.sh
 npm run build        # dist/: index.html, manifest, service worker, assets
 ```
 

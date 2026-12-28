@@ -57,6 +57,12 @@ export function SettingsView({ s, set, onClose, onMatDebug, onSaveDiagnostics, u
       <Row label="Address chime">
         <Seg value={s.chime ? 'on' : 'off'} options={[['on', 'On'], ['off', 'Off']]} onChange={(v) => set({ chime: v === 'on' })} />
       </Row>
+      <Row label="Camera (applies at the next start)">
+        <Seg value={s.camera} options={[['front', 'Front'], ['rear', 'Rear (best accuracy)']]} onChange={(v) => set({ camera: v })} />
+      </Row>
+      <Row label="Spoken results (rear camera)">
+        <Seg value={s.callouts ? 'on' : 'off'} options={[['on', 'On'], ['off', 'Off']]} onChange={(v) => set({ callouts: v === 'on' })} />
+      </Row>
       <Row label="Carry calibration">
         <div className="flex flex-wrap gap-1 text-xs">
           {Object.entries(s.calibration).length === 0 && <span className="text-neutral-400">none yet (use “This carried …” after a shot)</span>}

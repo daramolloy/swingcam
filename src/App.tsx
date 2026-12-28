@@ -116,7 +116,8 @@ export default function App() {
   function pipelineCtx() {
     const engine = engineRef.current, session = sessionRef.current, video = videoRef.current;
     if (!engine || !session || !video) return null;
-    return { engine, session, video, settings: settingsRef.current, shot: shotRef.current, track: streamRef.current?.getVideoTracks()[0] ?? null };
+    // the settings the pipeline really ran with (in the demo: the clip's own mat and golfer)
+    return { engine, session, video, settings: pipelineSettings(), shot: shotRef.current, track: streamRef.current?.getVideoTracks()[0] ?? null };
   }
   const getLive = (): PipelineInput | null => { const c = pipelineCtx(); return c ? liveInput(c) : null; };
   const getSwing = (): PipelineInput | null => { const c = pipelineCtx(); return c && c.shot ? swingInput({ ...c, shot: c.shot }) : null; };
@@ -299,6 +300,8 @@ export default function App() {
     unlockAudio();
     demoRef.current = asDemo;
     setDemo(asDemo);
+    // the setup guide is for the visitor's own camera, not the synthetic clip (and stays unfinished)
+    if (asDemo) setGuide(null);
     const s0 = settingsRef.current;
     const profile = profileFor(caps, s0.camera);
     profileRef.current = profile;
@@ -568,12 +571,28 @@ export default function App() {
             <NavButton id="settings" label="Settings" active={side === 'settings'} onClick={() => toggle('settings')} icon={<><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></>} />
           </nav>
         </div>
-        <div data-testid="clubs" role="group" aria-label="Club" className="flex gap-1 overflow-x-auto no-scrollbar max-w-full">
+        <div className="flex gap-1 items-center max-w-full">
+        {demo && status === 'live' && (
+          // in the top bar (second row), so the setup card and the shot HUD never cover it
+          <div
+            data-testid="demo-banner"
+            role="status"
+            title="A rendered, synthetic golfer and mat run through the full pipeline (pose, swing timing, mat, divot, flight). Not a real swing; these shots are not saved."
+            className="chip shrink-0 min-h-8 gap-1.5 border border-accent/50 text-xs"
+          >
+            <span className="font-mono font-semibold text-accent">DEMO</span>
+            <span className="text-ink-2 whitespace-nowrap">synthetic swing, not saved</span>
+            <button data-testid="demo-pipeline" className="underline text-accent whitespace-nowrap" onClick={openPipeline}>Stages</button>
+            <button className="underline text-accent whitespace-nowrap" onClick={() => location.reload()}>My camera</button>
+          </div>
+        )}
+        <div data-testid="clubs" role="group" aria-label="Club" className="flex gap-1 min-w-0 overflow-x-auto no-scrollbar">
           {CLUBS.map((c) => (
             <button key={c.id} className="chip min-h-8 px-3 font-mono shrink-0" aria-pressed={settings.club === c.id} aria-label={c.name} onClick={() => setSettings({ club: c.id })}>
               {c.id}
             </button>
           ))}
+        </div>
         </div>
       </header>
 
@@ -641,17 +660,9 @@ export default function App() {
         </div>
       )}
 
-      {status === 'live' && (demo || cameraNote) && (
-        <div className="absolute z-10 left-2 sm:left-3 bottom-[max(7.5rem,calc(env(safe-area-inset-bottom)+7.5rem))] max-w-[min(22rem,calc(100%-1rem))] space-y-1">
-          {demo && (
-            <div data-testid="demo-banner" role="status" className="px-3 py-1.5 rounded-xl glass text-xs text-ink-2 border border-accent/40">
-              <span className="chip min-h-5 h-5 mr-1 text-accent font-mono text-[10px]">DEMO</span>
-              A rendered, synthetic golfer and mat run through the full pipeline (pose, swing timing, mat, divot, flight). Not a real
-              swing; these shots are not saved.{' '}
-              <button className="underline text-accent" onClick={() => location.reload()}>Use my camera</button>
-            </div>
-          )}
-          {cameraNote && <div data-testid="camera-note" role="status" className="px-3 py-1.5 rounded-xl bg-amber/95 text-[#1c1300] text-xs font-medium">{cameraNote}</div>}
+      {status === 'live' && cameraNote && (
+        <div data-testid="camera-note" role="status" className="absolute z-10 left-2 sm:left-3 top-[9.5rem] max-w-[min(22rem,calc(100%-1rem))] px-3 py-1.5 rounded-xl bg-amber/95 text-[#1c1300] text-xs font-medium">
+          {cameraNote}
         </div>
       )}
       {big && <BigResults shot={big} units={units} onClose={() => setBig(null)} />}

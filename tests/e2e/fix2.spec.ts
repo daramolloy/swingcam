@@ -1,5 +1,5 @@
-// FIX2, headless: build version shown, Mat debug view (live fit, candidates, learn from a tap),
-// Reset mat, and Save diagnostics (the download fallback; headless Chromium has no share sheet).
+// FIX2, headless: build version shown, Mat debug view (live fit, candidates, learn from a tap;
+// opened from the Pipeline's mat stage), Re-fit mat (the health card), and Save diagnostics (the download fallback; headless Chromium has no share sheet).
 import { expect, test, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -40,7 +40,10 @@ test('the build version (git sha and build time) is in the probe, the start scre
 
 test('Mat debug shows the live fit with its candidates, and learning the colour from a tap keeps the mat', async ({ page }) => {
   const errors = await start(page);
-  await page.getByTestId('mat-debug-button').click();
+  // the live mat tools open from the Pipeline's mat stage (no Mat debug button in the top bar)
+  await page.getByTestId('pipeline-button').click();
+  await page.getByTestId('stage-mat').click();
+  await page.getByTestId('pipeline-mat-tools').click();
   const panel = page.getByTestId('mat-debug');
   await expect(panel).toBeVisible();
   // OpenCV.js loads in the background; the first fit follows
@@ -83,10 +86,14 @@ test('Mat debug shows the live fit with its candidates, and learning the colour 
 
 test('Reset mat drops dragged corners and re-fits at once', async ({ page }) => {
   await start(page);
-  const matButton = page.getByTestId('mat-button');
+  // the mat state is the health card's mat row; corners are dragged from the Pipeline's mat stage
+  await page.getByTestId('health-chip').click();
+  const matButton = page.getByTestId('health-mat-value');
   await expect(matButton).toContainText('✓', { timeout: 90_000 });
   // drag a corner: manual
-  await matButton.click();
+  await page.getByTestId('pipeline-button').click();
+  await page.getByTestId('stage-mat').click();
+  await page.getByTestId('pipeline-mat-corners').click();
   const corner = page.getByTestId('corner-0');
   const b = (await corner.boundingBox())!;
   await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
@@ -94,9 +101,10 @@ test('Reset mat drops dragged corners and re-fits at once', async ({ page }) => 
   await page.mouse.move(b.x + 80, b.y - 60, { steps: 5 });
   await page.mouse.up();
   await page.getByRole('button', { name: 'Done' }).click();
+  await page.getByTestId('health-chip').click();
   await expect(matButton).toContainText('(manual)');
   await page.getByTestId('reset-mat').click();
-  await expect(page.getByTestId('mat-notice')).toContainText(/Mat found \((poly|minAreaRect), [\d.]+ mm per px\)/);
+  await expect(page.getByTestId('health-mat-reason')).toContainText(/Mat found \((poly|minAreaRect), [\d.]+ mm per px\)/);
   await expect(matButton).toContainText('✓');
   const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('swingcam.settings.v1')!).manualCorners);
   expect(saved).toBeNull();
@@ -104,7 +112,8 @@ test('Reset mat drops dragged corners and re-fits at once', async ({ page }) => 
 
 test('Save diagnostics builds one zip with the JSON, the frame, the mask and the debug picture', async ({ page }) => {
   await start(page);
-  await expect(page.getByTestId('mat-button')).toContainText('✓', { timeout: 90_000 });
+  await page.getByTestId('health-chip').click();
+  await expect(page.getByTestId('health-mat-value')).toContainText('✓', { timeout: 90_000 });
   await page.getByTestId('settings-button').click();
   const download = page.waitForEvent('download');
   await page.getByTestId('save-diagnostics').click();

@@ -37,7 +37,8 @@ test('runs on a 360x640 portrait stream, says landscape is intended, and the lay
   expect(d.pose.detected).toBeGreaterThan(d.pose.frames / 2);
   await expect(page.getByTestId('portrait-note')).toContainText(/landscape/i);
   await expect(page.getByTestId('probe')).toContainText('360×640');
-  // nothing sticks out of the phone viewport
+  // nothing sticks out of the phone viewport (the probe line is in the health card)
+  await page.getByTestId('health-chip').click();
   for (const id of ['probe', 'portrait-note', 'badge', 'clubs']) {
     const b = (await page.getByTestId(id).boundingBox())!;
     expect(b.x).toBeGreaterThanOrEqual(0);

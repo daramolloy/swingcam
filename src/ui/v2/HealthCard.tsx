@@ -48,7 +48,7 @@ export function HealthCard({ open, level, rows, probeRef, probeInit, onProbeTap,
       data-testid="health"
       aria-label="Health"
       hidden={!open}
-      className="enter panel absolute z-30 left-2 sm:left-3 top-[calc(max(0.5rem,env(safe-area-inset-top))+3rem)] w-[min(26rem,calc(100%-1rem))] max-h-[calc(100%-4rem)] overflow-y-auto scroll-thin p-4"
+      className="panel absolute z-30 left-2 sm:left-3 top-[calc(max(0.5rem,env(safe-area-inset-top))+5.75rem)] w-[min(26rem,calc(100%-1rem))] max-h-[calc(100%-4rem)] overflow-y-auto scroll-thin p-4"
     >
       <div className="flex items-center gap-2">
         <h2 className="font-semibold text-lg">Health</h2>

@@ -42,8 +42,9 @@ test('setup auto-advances with a countdown; the badge says what it waits for; No
   await expect(countdown).toHaveAttribute('data-count', /^[123]$/);
   await expect(ob).toHaveAttribute('data-step', 'mat', { timeout: 30_000 });
 
-  // mat step: locks itself once the mat has been found for a second
-  await expect(ob).toHaveAttribute('data-step', 'swing', { timeout: 300_000 });
+  // mat step: locks itself once the mat has been found for a second (the clip's next swing may
+  // complete the setup straight from the mat step)
+  await expect(ob).toHaveAttribute('data-step', /^(swing|done)$/, { timeout: 300_000 });
 
   // the badge and the line under it
   const badge = page.getByTestId('badge'), hint = page.getByTestId('state-hint');

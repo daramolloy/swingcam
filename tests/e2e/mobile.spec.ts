@@ -46,6 +46,8 @@ test('a paused video shows "video paused" with 0 fps, and tapping the probe resu
   await expect(probe).toHaveAttribute('data-video', 'video paused', { timeout: 5_000 });
   await expect(probe).toContainText('video paused');
   expect((await dbg(page)).camera.fps).toBe(0);
+  // the probe line lives in the health card
+  await page.getByTestId('health-chip').click();
   await probe.click();
   await expect(probe).toHaveAttribute('data-video', 'ok', { timeout: 10_000 });
   await expect.poll(async () => (await dbg(page)).camera.fps, { timeout: 10_000 }).toBeGreaterThan(1);

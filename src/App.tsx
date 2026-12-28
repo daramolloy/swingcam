@@ -84,6 +84,7 @@ export default function App() {
   const [showShot, setShowShot] = useState(false);
   const [matStatus, setMatStatus] = useState<MatStatus | null>(null);
   const [editMat, setEditMat] = useState(false);
+  const matToolsRef = useRef(false);
   const [videoSize, setVideoSize] = useState({ w: 0, h: 0 });
   const [side, setSide] = useState<Side>(null);
   const [saved, setSaved] = useState(0);
@@ -344,7 +345,8 @@ export default function App() {
       setShowShot(true);
       // open the shot panel, unless a drill is running (keep the camera in view) or the user has
       // another panel open (a shot must not pull Settings or Stats away mid-tap)
-      if (!drillRef.current) setSide((cur) => (cur === null || cur === 'shot' ? 'shot' : cur));
+      // nor while the mat tools are open (the user is tapping or dragging on the picture)
+      if (!drillRef.current && !matToolsRef.current) setSide((cur) => (cur === null || cur === 'shot' ? 'shot' : cur));
       // rear camera mode: big results and a spoken callout (the golfer is 2-3 m from the screen)
       if (profileRef.current?.bigResults) setBig(s);
       speakerRef.current?.say(shotCallout({ carryM: s.model.flight.carryM, offlineM: s.model.flight.offlineM, tempo: s.tempo }, settingsRef.current.units), true);
@@ -618,6 +620,7 @@ export default function App() {
   const showGuide = guide !== null || status !== 'live';
   // the mat tools need the bottom of the picture (where the mat is) free
   const matTools = editMat || matDebugOpen;
+  matToolsRef.current = matTools;
 
   return (
     <div className="fixed inset-0 bg-black text-ink overflow-hidden">
@@ -653,7 +656,6 @@ export default function App() {
           </div>
           {/* what the badge is waiting for, in words (written by the session, no React per frame) */}
           <div ref={hintRef} data-testid="state-hint" className={`absolute left-2 sm:left-3 top-full -mt-1 max-w-[min(22rem,calc(100%-1rem))] px-2 py-0.5 rounded-md bg-bg/70 text-[11px] text-ink-2 truncate pointer-events-none empty:hidden ${status === 'live' ? '' : 'hidden'}`} />
-          <HealthChip level={healthSummary(health)} open={healthOpen} onClick={() => setHealthOpen((o) => !o)} />
           <div className="flex-1" />
           <nav data-testid="nav" aria-label="Main" className="flex items-center gap-1 shrink-0">
             {hasInstallPrompt() && (
@@ -677,6 +679,8 @@ export default function App() {
           </nav>
         </div>
         <div className="flex gap-1 items-center max-w-full">
+        {/* health: one chip, first in the second row (the first row is full on a phone) */}
+        <HealthChip level={healthSummary(health)} open={healthOpen} onClick={() => setHealthOpen((o) => !o)} />
         {demo && status === 'live' && (
           // in the top bar (second row), so the setup card and the shot HUD never cover it
           <div
@@ -735,7 +739,7 @@ export default function App() {
       {editMat && (
         <div className="absolute z-20 left-1/2 -translate-x-1/2 top-[9rem] flex gap-2">
           <button className="btn btn-primary" onClick={() => setEditMat(false)}>Done</button>
-          <button className="btn glass" onClick={resetMat}>Reset to auto</button>
+          <button className="btn glass" onClick={resetMat}>Re-fit mat</button>
         </div>
       )}
       {updateStatus.startsWith('new version') && (

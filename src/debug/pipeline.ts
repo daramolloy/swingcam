@@ -63,6 +63,8 @@ export type PipelineInput = {
     /** the last pose failure: model load, delegate init, detect ('' none; absent in older files) */
     error?: string;
     failures?: number;
+    /** the pose watchdog's steps, oldest first (absent in older files) */
+    recovery?: string[];
   };
   swing: { trace: TracePoint[]; events: { type: string; t: number }[]; timing: SwingTiming | null; state: string };
   ring: {
@@ -189,6 +191,7 @@ function poseStage(inp: PipelineInput): Stage<PoseData> {
     { label: 'Frames with a person', value: p.frames ? `${p.detected} of ${p.frames} (${f0((100 * p.detected) / p.frames)}%)` : '—' },
   ];
   if (p.error) metrics.push({ label: 'Pose error', value: `${p.error}${p.failures ? ` (${p.failures} failed calls)` : ''}` });
+  for (const [i, step] of (p.recovery ?? []).entries()) metrics.push({ label: `Watchdog ${i + 1}`, value: step });
   // pose itself failing (model load, delegate init, every detect call): say so with the error text
   if (p.error && !lm && (p.frames === 0 || p.detected === 0 || (p.failures ?? 0) > 0))
     return { id: 'pose', n: 2, title: STAGE_TITLES.pose, status: 'red', reason: `pose failed: ${p.error}`, metrics, data: { image: p.image, landmarks: null, low: [] } };

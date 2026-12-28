@@ -34,7 +34,7 @@ export type DebugInfo = {
   /** frames: frames handed to pose and the swing buffer (process()); consumedFps and lastFrameAtMs over those same frames */
   camera: { width: number; height: number; fps: number; frames: number; settingsFps: number; facing: string; attempts: number; label: string; sourceFps: number; consumedFps: number; lastFrameAtMs: number | null };
   /** error: the last pose failure (model load, delegate init, a detect call), '' while pose works; failures: detect calls that threw */
-  pose: { frames: number; detected: number; delegate: string; ms: number; warmupMs: number; gpuMs: number | null; cpuMs: number | null; summary: string; error: string; failures: number };
+  pose: { frames: number; detected: number; delegate: string; ms: number; warmupMs: number; gpuMs: number | null; cpuMs: number | null; summary: string; error: string; failures: number; recovery: string[] };
   video: { state: string; source: FrameSource; paused: boolean; readyState: number; frames: number; lastFrameAgeMs: number | null; rvfc: boolean };
   version: string;
   errors: string[];
@@ -51,6 +51,11 @@ export type DebugInfo = {
  *  count camera frames in getVideoPlaybackQuality), else video.currentTime. A camera stream's
  *  currentTime advances on every display refresh in Chromium (measured: 122 distinct values in
  *  2 s against 59 real frames), so on its own it would report the screen rate, not the camera's. */
+/** No pose result for this long while frames arrive: the watchdog steps in. */
+export const POSE_STALL_MS = 1500;
+/** The watchdog's smaller pose input (long side, px). */
+export const POSE_SMALL_INPUT = 256;
+
 export function frameKey(v: HTMLVideoElement): number {
   const n = v.getVideoPlaybackQuality?.().totalVideoFrames ?? 0;
   return n > 0 ? n : v.currentTime;
@@ -78,6 +83,17 @@ export class Engine {
   private decoded = { n: -1, t: 0 };
   /** consecutive detect calls that threw */
   private detectFails = 0;
+  /** pose watchdog: when pose last returned, whether a new landmarker is being made, steps taken */
+  private lastPoseOkAt = 0;
+  private recovering = false;
+  private loopKickAt = 0;
+  /** input cap after the watchdog's last step (smaller input), 0 = none */
+  private poseCap = 0;
+  /** rVFC callbacks so far: each one is a new presented frame (its mediaTime need not move) */
+  private rvfcSeq = 0;
+  private readonly onGlLost = (why: string) => {
+    if (this.running && this.pose?.delegate === 'GPU') this.recoverPose(why);
+  };
   /** rate of the frames process() actually takes (what pose and the swing buffer see) */
   private consumed = new FpsMeter(1);
   /** tiny canvas for the timer source's pixel check (a frame is new when the picture changed) */
@@ -100,7 +116,7 @@ export class Engine {
     const c = device?.caps;
     this.debug = {
       camera: { width: 0, height: 0, fps: 0, frames: 0, settingsFps: 0, facing: '', attempts: 0, label: '', sourceFps: 0, consumedFps: 0, lastFrameAtMs: null },
-      pose: { frames: 0, detected: 0, delegate: '', ms: 0, warmupMs: 0, gpuMs: null, cpuMs: null, summary: '', error: '', failures: 0 },
+      pose: { frames: 0, detected: 0, delegate: '', ms: 0, warmupMs: 0, gpuMs: null, cpuMs: null, summary: '', error: '', failures: 0, recovery: [] },
       video: { state: 'no frames yet', source: 'rvfc', paused: true, readyState: 0, frames: 0, lastFrameAgeMs: null, rvfc: false },
       version: APP_VERSION.sha,
       errors: [],
@@ -120,7 +136,9 @@ export class Engine {
   }
 
   async start() {
-    const q = new URLSearchParams(location.search).get('delegate')?.toUpperCase();
+    // ?pose=cpu|gpu (or the older ?delegate=) forces a delegate
+    const sp = new URLSearchParams(location.search);
+    const q = (sp.get('pose') ?? sp.get('delegate'))?.toUpperCase();
     // IMAGE mode (default): a fresh detection every frame, no temporal smoothing. VIDEO mode tracks
     // and smooths, which is cheaper but lags ~0.1 s in the slow phases (takeaway, top) and not at
     // impact, so it shortens the measured downswing. ?posemode=video switches.
@@ -134,7 +152,7 @@ export class Engine {
     this.adaptive = !this.stepFps && new URLSearchParams(location.search).get('quality') !== 'off';
     this.debug.quality.adaptive = this.adaptive;
     try {
-      this.pose = new URLSearchParams(location.search).has('posestub') ? createStubPose(prefer, this.quality.current.inputMax) : await createPose(prefer, mode, this.quality.current.inputMax);
+      this.pose = new URLSearchParams(location.search).has('posestub') ? createStubPose(prefer, this.quality.current.inputMax) : await createPose(prefer, mode, this.quality.current.inputMax, this.onGlLost);
     } catch (e) {
       this.debug.pose.error = e instanceof Error ? e.message : String(e);
       throw e;
@@ -142,6 +160,7 @@ export class Engine {
     if (this.pose.initError) this.debug.pose.error = `${this.pose.initError}; using CPU`;
     this.watchBattery();
     this.chooser = new DelegateChooser(forced, this.pose.delegate);
+    this.lastPoseOkAt = performance.now();
     this.debug.pose.delegate = this.pose.delegate + ' ' + mode;
     if (new URLSearchParams(location.search).has('trace')) this.debug.trace = this.trace = [];
     const v = this.dom.video;
@@ -173,6 +192,7 @@ export class Engine {
     d.camera.sourceFps = this.sourceFps;
     const lastAt = d.camera.lastFrameAtMs;
     d.camera.consumedFps = lastAt !== null && now - lastAt <= STALL_MS ? this.consumed.fps : 0;
+    this.watchPose(now, v);
     const state = this.stepFps ? 'ok' : c.state(now, v.paused);
     const rvfc = 'requestVideoFrameCallback' in v;
     const age = c.lastFrameAgeMs(now);
@@ -193,6 +213,80 @@ export class Engine {
       `frames ${c.frames} · last ${ageText} · readyState ${v.readyState} · ${v.paused ? 'paused' : 'playing'} · rVFC ${rvfc ? 'yes' : 'no'}\n` +
       `pose ${ch.describe()}${ql}${pz}${err}`;
     this.dom.probe.dataset.video = state;
+  }
+
+  /**
+   * Pose watchdog (wall clock, every tick). Frames arrive but no pose result for POSE_STALL_MS:
+   * a new landmarker on the CPU (WASM), then at a smaller input. No frame at all for that long
+   * while the video plays: the frame loop is re-armed on the timer source. Each step is logged
+   * in debug.pose.recovery (the Pose stage shows them).
+   */
+  private watchPose(now: number, v: HTMLVideoElement) {
+    if (this.stepFps || !this.running || this.paused || this.poseOverride || this.recovering || !this.clock) return;
+    const lastFrame = this.debug.camera.lastFrameAtMs;
+    const playing = !v.paused && v.readyState >= 2;
+    // (only after a first frame: a camera that has not started yet is the Camera stage's business)
+    if (playing && lastFrame !== null && now - lastFrame > POSE_STALL_MS && now - this.loopKickAt > 3000 && this.lastPoseOkAt > 0 && now - this.lastPoseOkAt > POSE_STALL_MS) {
+      this.loopKickAt = now;
+      this.note(`no frame for ${((now - lastFrame) / 1000).toFixed(1)} s while the video plays: frame loop re-armed (${this.clock.source} -> timer)`);
+      this.clock.source = 'timer';
+      this.loopGen++;
+      this.schedule();
+      return;
+    }
+    if (lastFrame !== null && now - lastFrame < POSE_STALL_MS && this.lastPoseOkAt > 0 && now - this.lastPoseOkAt > POSE_STALL_MS)
+      this.recoverPose(`no pose result for ${((now - this.lastPoseOkAt) / 1000).toFixed(1)} s`);
+  }
+
+  private capped(px: number) {
+    return this.poseCap ? Math.min(px, this.poseCap) : px;
+  }
+
+  private note(step: string) {
+    const r = this.debug.pose.recovery;
+    r.push(`${(performance.now() / 1000).toFixed(1)} s: ${step}`);
+    if (r.length > 10) r.shift();
+    this.debug.pose.error = step;
+    console.warn('pose watchdog:', step);
+  }
+
+  /** The watchdog's ladder: GPU -> CPU (WASM) -> CPU at a smaller input -> report only. */
+  private recoverPose(reason: string) {
+    if (this.recovering || !this.running) return;
+    const cur = this.pose?.delegate ?? 'CPU';
+    const size = this.capped(this.quality.current.inputMax);
+    let next: number;
+    if (cur === 'GPU') next = size;
+    else if (size > POSE_SMALL_INPUT) next = POSE_SMALL_INPUT;
+    else {
+      // nothing smaller to try; say so once per stall and wait for the next one
+      this.note(`${reason} on ${cur} at ${size} px: no further step`);
+      this.lastPoseOkAt = performance.now();
+      return;
+    }
+    this.note(`${reason} on ${cur} at ${size} px: new landmarker on the CPU (WASM) at ${next} px`);
+    this.recovering = true;
+    const old = this.pose;
+    this.pose = null;
+    try {
+      old?.close();
+    } catch (e) {
+      this.error(e);
+    }
+    if (next < size) this.poseCap = next;
+    createPose('CPU', this.mode, next)
+      .then((p) => {
+        if (!this.running) return p.close();
+        this.pose = p;
+        this.chooser = new DelegateChooser('CPU', 'CPU');
+        this.debug.pose.delegate = 'CPU ' + this.mode;
+        this.note(`pose running on CPU at ${next} px`);
+      })
+      .catch((e) => this.note(`new CPU landmarker failed: ${e instanceof Error ? e.message : String(e)}`))
+      .finally(() => {
+        this.recovering = false;
+        this.lastPoseOkAt = performance.now();
+      });
   }
 
   /** The probe is tappable: a paused video (iOS can pause it on interruptions) is resumed. */
@@ -303,7 +397,9 @@ export class Engine {
     const gen = this.loopGen;
     if (this.clock.source === 'rvfc') {
       v.requestVideoFrameCallback((now, meta) => {
-        if (gen === this.loopGen) this.frame(gen, now, meta.mediaTime, meta.captureTime);
+        // every rVFC callback is a newly presented frame; mediaTime can stay put for a live
+        // MediaStream (iOS: one counted frame, then none), so it is not the frame key here
+        if (gen === this.loopGen) this.frame(gen, now, ++this.rvfcSeq, meta.captureTime);
       });
     } else requestAnimationFrame((now) => {
       if (gen === this.loopGen) this.frame(gen, now, this.clock!.source === 'timer' ? this.timerKey(v, now) : frameKey(v));
@@ -348,7 +444,7 @@ export class Engine {
   private process(nowMs: number) {
     const { video, overlay } = this.dom;
     const w = video.videoWidth, h = video.videoHeight;
-    if (!w || !h || !this.pose) return;
+    if (!w || !h) return;
     const d = this.debug;
     d.camera.frames++;
     const at = performance.now();
@@ -358,15 +454,20 @@ export class Engine {
     d.camera.height = h;
     if (this.paused) return;
     // adaptive quality: at stride > 1 the frames between pose calls are skipped entirely
-    if (this.adaptive && !this.poseOverride && !this.quality.shouldRunPose(this.frameNo++)) return;
-    // pose on the unmirrored frame
+    if (this.pose && this.adaptive && !this.poseOverride && !this.quality.shouldRunPose(this.frameNo++)) return;
+    // pose on the unmirrored frame; while the watchdog makes a new landmarker, frames still go to
+    // the hooks (swing buffer) without landmarks
     let lms: Landmark[] | null;
-    if (this.poseOverride) lms = this.poseOverride(video);
+    if (this.poseOverride) {
+      lms = this.poseOverride(video);
+      this.lastPoseOkAt = performance.now();
+    } else if (!this.pose) lms = null;
     else {
       let r;
       try {
         r = this.pose.detect(video, nowMs);
         this.detectFails = 0;
+        this.lastPoseOkAt = performance.now();
       } catch (e) {
         // keep the frame loop and the swing buffer going; say why pose has nothing
         const m = e instanceof Error ? e.message : String(e);
@@ -374,10 +475,7 @@ export class Engine {
         d.pose.error = `${this.pose.delegate} detect failed: ${m}`;
         this.error(e);
         // a GPU delegate that keeps failing (seen on WebKit): the CPU (WASM) delegate instead
-        if (++this.detectFails === 3 && this.pose.delegate === 'GPU') {
-          d.pose.error += '; switching to CPU';
-          this.switchDelegate('CPU');
-        }
+        if (++this.detectFails === 3) this.recoverPose(`3 detect calls failed (${m})`);
         r = { landmarks: null, ms: 0 };
       }
       lms = r.landmarks;
@@ -387,7 +485,7 @@ export class Engine {
       if (this.adaptive) {
         const now = performance.now();
         // budget from the camera's rate: decoded frames, else the track's frame rate, else 30
-        if (this.quality.record(now, r.ms, this.sourceFps || this.settingsFps || 30)) this.pose.setMaxSide(this.quality.current.inputMax);
+        if (this.quality.record(now, r.ms, this.sourceFps || this.settingsFps || 30)) this.pose?.setMaxSide(this.capped(this.quality.current.inputMax));
         this.syncQuality();
       }
       const t = ch.timing[ch.current];
@@ -398,7 +496,7 @@ export class Engine {
       d.pose.summary = ch.describe();
     }
     this.lastLandmarks = lms;
-    d.pose.frames++;
+    if (this.pose || this.poseOverride) d.pose.frames++;
     if (lms) d.pose.detected++;
     // confidence gating, short-occlusion hold, hidden-wrist fill, glitch reject, One-Euro smoothing
     const raw = lms;

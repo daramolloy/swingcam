@@ -4,6 +4,10 @@ import App from "./App.tsx";
 import { initPwa } from "./device/pwa.ts";
 import { RangeLab } from "./ui/RangeLab.tsx";
 import "./index.css";
+import { installLogPanel } from "./debug/logPanel.ts";
+
+// ?debug=1: on-screen log of console messages and errors (iPad Safari has no console)
+if (new URLSearchParams(location.search).get("debug") === "1") installLogPanel();
 import { browserUpdateEnv, startUpdates } from "./pwa/update.ts";
 import { setUpdateStatus } from "./pwa/updateStatus.ts";
 

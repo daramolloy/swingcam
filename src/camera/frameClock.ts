@@ -120,6 +120,11 @@ export class FrameClock {
     // iOS WebKit with a camera MediaStream: rVFC can deliver one frame and then go silent while
     // neither the decoded-frame counter nor currentTime moves, so polling would see nothing
     // either. The video plays with data: go straight to the timer (the engine checks pixels).
+    // rVFC keeps calling back but nothing counts as new (a frame key that never changes): timer
+    if (video.playing && this.lastNewMs >= 0 && nowMs - this.lastNewMs >= TIMER_AFTER_MS && this.lastDoneMs >= 0 && nowMs - this.lastDoneMs < STALL_MS) {
+      this.source = 'timer';
+      return true;
+    }
     const quiet = Math.max(last, this.wdStartMs);
     if (video.playing && !moving && nowMs - quiet >= TIMER_AFTER_MS) {
       this.source = 'timer';

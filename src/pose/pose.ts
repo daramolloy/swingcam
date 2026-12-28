@@ -52,13 +52,21 @@ export function createStubPose(delegate: 'GPU' | 'CPU' = 'CPU', maxSide = POSE_I
 }
 
 /** delegate: GPU (WebGL) or CPU (WASM/XNNPACK). If the GPU landmarker cannot be created, CPU. */
-export async function createPose(prefer: 'GPU' | 'CPU' = 'GPU', mode: 'VIDEO' | 'IMAGE' = 'VIDEO', maxSide = POSE_INPUT_MAX): Promise<PoseRunner> {
+export async function createPose(prefer: 'GPU' | 'CPU' = 'GPU', mode: 'VIDEO' | 'IMAGE' = 'VIDEO', maxSide = POSE_INPUT_MAX, onContextLost?: (why: string) => void): Promise<PoseRunner> {
   const fileset = {
     wasmLoaderPath: assetUrl('mediapipe/vision_wasm_internal.js'),
     wasmBinaryPath: assetUrl('mediapipe/vision_wasm_internal.wasm'),
   };
+  // the GPU delegate draws on our own canvas, so a lost WebGL context (iOS drops them) is heard
+  const glCanvas = (delegate: 'GPU' | 'CPU') => {
+    if (delegate !== 'GPU' || typeof document === 'undefined') return undefined;
+    const c = document.createElement('canvas');
+    c.addEventListener('webglcontextlost', () => onContextLost?.('WebGL context lost'));
+    return c;
+  };
   const make = (delegate: 'GPU' | 'CPU') =>
     PoseLandmarker.createFromOptions(fileset, {
+      canvas: glCanvas(delegate),
       baseOptions: { modelAssetPath: assetUrl('models/pose_landmarker_lite.task'), delegate },
       runningMode: mode,
       numPoses: 1,

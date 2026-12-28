@@ -44,7 +44,7 @@ function cameraPart(c: Ctx, frame: Img | null): PipelineInput['camera'] {
 
 function posePart(c: Ctx, landmarks: Landmark[] | null, image: Img | null): PipelineInput['pose'] {
   const p = c.engine.debug.pose;
-  return { landmarks, image, delegate: p.delegate, steadyMs: p.ms, warmupMs: p.warmupMs, summary: p.summary, frames: p.frames, detected: p.detected, error: p.error, failures: p.failures };
+  return { landmarks, image, delegate: p.delegate, steadyMs: p.ms, warmupMs: p.warmupMs, summary: p.summary, frames: p.frames, detected: p.detected, error: p.error, failures: p.failures, recovery: [...p.recovery] };
 }
 
 /** Stages 3, 4 and 6-9 from a captured shot. Ring frames: all within 0.15 s of impact (the speed

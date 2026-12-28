@@ -1,7 +1,7 @@
 // Spoken callouts (Web Speech) for the rear camera mode, and the PWA install hint / update flow.
 import { describe, expect, it, vi } from 'vitest';
 import { Speaker, shotCallout } from '../../src/device/speech.ts';
-import { installHint, watchUpdates } from '../../src/device/pwa.ts';
+import { installHint } from '../../src/device/pwa.ts';
 import { parseUA } from '../../src/device/caps.ts';
 
 describe('shotCallout', () => {
@@ -54,64 +54,5 @@ describe('installHint', () => {
   it('is silent when already installed, and explains desktop Firefox has no install', () => {
     expect(installHint(ua('Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0'), { standalone: true, prompt: false }).kind).toBe('installed');
     expect(installHint(ua('Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0'), { standalone: false, prompt: false }).kind).toBe('none');
-  });
-});
-
-describe('watchUpdates', () => {
-  class W extends EventTarget {
-    state = 'installing';
-    posted: unknown[] = [];
-    postMessage(m: unknown) { this.posted.push(m); }
-    set(s: string) { this.state = s; this.dispatchEvent(new Event('statechange')); }
-  }
-  class Reg extends EventTarget {
-    installing: W | null = null;
-    waiting: W | null = null;
-    active: W | null = new W();
-  }
-
-  it('reports an update only when a new worker is installed while one already controls the page, and applies it on request', () => {
-    const reg = new Reg();
-    const container = new EventTarget() as EventTarget & { controller: unknown };
-    container.controller = reg.active;
-    const reload = vi.fn();
-    const onReady = vi.fn();
-    const u = watchUpdates(reg as never, container as never, onReady, reload);
-    const w = new W();
-    reg.installing = w;
-    reg.dispatchEvent(new Event('updatefound'));
-    w.set('installed');
-    reg.waiting = w;
-    expect(onReady).toHaveBeenCalledTimes(1);
-    u.apply();
-    expect(w.posted).toEqual([{ type: 'SKIP_WAITING' }]);
-    container.dispatchEvent(new Event('controllerchange'));
-    expect(reload).toHaveBeenCalledTimes(1);
-  });
-
-  it('first install (no controller) is not an update, and a controller change it did not ask for does not reload', () => {
-    const reg = new Reg();
-    const container = new EventTarget() as EventTarget & { controller: unknown };
-    container.controller = null;
-    const reload = vi.fn();
-    const onReady = vi.fn();
-    watchUpdates(reg as never, container as never, onReady, reload);
-    const w = new W();
-    reg.installing = w;
-    reg.dispatchEvent(new Event('updatefound'));
-    w.set('installed');
-    expect(onReady).not.toHaveBeenCalled();
-    container.dispatchEvent(new Event('controllerchange'));
-    expect(reload).not.toHaveBeenCalled();
-  });
-
-  it('a worker already waiting at page load is reported straight away', () => {
-    const reg = new Reg();
-    reg.waiting = new W();
-    const container = new EventTarget() as EventTarget & { controller: unknown };
-    container.controller = reg.active;
-    const onReady = vi.fn();
-    watchUpdates(reg as never, container as never, onReady, vi.fn());
-    expect(onReady).toHaveBeenCalledTimes(1);
   });
 });

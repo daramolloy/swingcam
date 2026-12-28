@@ -10,6 +10,7 @@
 import { FrameClock, type FrameSource } from '../camera/frameClock.ts';
 import { DelegateChooser, type ChooserMode } from '../pose/delegateChooser.ts';
 import { createPose, createStubPose, type Landmark, type PoseRunner } from '../pose/pose.ts';
+import { APP_VERSION, versionLabel } from '../version.ts';
 import { readBarcode } from './barcode.ts';
 import type { DeviceCaps, Profile } from '../device/caps.ts';
 import { pwaStatus } from '../device/pwa.ts';
@@ -29,7 +30,8 @@ export type FrameHook = (f: FrameCtx) => void;
 export type DebugInfo = {
   camera: { width: number; height: number; fps: number; frames: number; settingsFps: number; facing: string; attempts: number; label: string; sourceFps: number };
   pose: { frames: number; detected: number; delegate: string; ms: number; warmupMs: number; gpuMs: number | null; cpuMs: number | null; summary: string };
-  video: { state: string; source: FrameSource; paused: boolean };
+  video: { state: string; source: FrameSource; paused: boolean; readyState: number; frames: number; lastFrameAgeMs: number | null; rvfc: boolean };
+  version: string;
   errors: string[];
   state: string;
   device: { os: string; browser: string; engine: string; mobile: boolean; features: object; profile: Profile | null } | null;
@@ -86,7 +88,8 @@ export class Engine {
     this.debug = {
       camera: { width: 0, height: 0, fps: 0, frames: 0, settingsFps: 0, facing: '', attempts: 0, label: '', sourceFps: 0 },
       pose: { frames: 0, detected: 0, delegate: '', ms: 0, warmupMs: 0, gpuMs: null, cpuMs: null, summary: '' },
-      video: { state: 'no frames yet', source: 'rvfc', paused: true },
+      video: { state: 'no frames yet', source: 'rvfc', paused: true, readyState: 0, frames: 0, lastFrameAgeMs: null, rvfc: false },
+      version: APP_VERSION.sha,
       errors: [],
       state: 'IDLE',
       device: c ? { os: c.os, browser: c.browser, engine: c.engine, mobile: c.mobile, features: c.features, profile: this.profile } : null,
@@ -135,7 +138,7 @@ export class Engine {
     const v = this.dom.video, c = this.clock, ch = this.chooser;
     if (!c || !ch) return;
     const now = performance.now();
-    if (!this.stepFps && c.watchdog(now, frameKey(v))) {
+    if (!this.stepFps && c.watchdog(now, frameKey(v), { playing: !v.paused && v.readyState >= 2 })) {
       this.loopGen++;
       this.schedule();
     }
@@ -150,17 +153,24 @@ export class Engine {
     if (n > 0) this.decoded = { n, t: now };
     d.camera.sourceFps = this.sourceFps;
     const state = this.stepFps ? 'ok' : c.state(now, v.paused);
-    d.video = { state, source: c.source, paused: v.paused };
+    const rvfc = 'requestVideoFrameCallback' in v;
+    const age = c.lastFrameAgeMs(now);
+    d.video = { state, source: c.source, paused: v.paused, readyState: v.readyState, frames: c.frames, lastFrameAgeMs: age, rvfc };
     d.camera.fps = this.stepFps ? this.stepFps : state === 'ok' ? c.fps(now) : 0;
     const w = v.videoWidth, h = v.videoHeight;
     const asked = this.settingsFps ? this.settingsFps.toFixed(0) : '?';
     const cam = state === 'ok' ? `${d.camera.fps.toFixed(1)} fps` : `0 fps — ${state}${state === 'video paused' ? ' (tap here)' : ''}`;
-    const src = c.source === 'rvfc' ? '' : ' · polled';
-    const err = d.errors.length ? ` · error: ${d.errors[d.errors.length - 1]}` : '';
+    const src = c.source === 'rvfc' ? '' : c.source === 'timer' ? ' · timer' : ' · polled';
+    const err = d.errors.length ? `\nerror: ${d.errors[d.errors.length - 1]}` : '';
     const q = this.quality.current;
     const ql = this.adaptive ? ` · L${this.quality.level} ${q.inputMax}px${q.stride > 1 ? ` 1/${q.stride}` : ''}` : '';
     const pz = this.paused ? ' · paused (hidden)' : '';
-    this.dom.probe.textContent = `${w}×${h} · ${cam} (asked ${asked})${src} · pose ${ch.describe()}${ql}${pz}${err}`;
+    const ageText = age === null ? 'none yet' : age < 10_000 ? `${age.toFixed(0)} ms ago` : `${(age / 1000).toFixed(0)} s ago`;
+    this.dom.probe.textContent =
+      `${versionLabel()}\n` +
+      `${w}×${h} · ${cam} (asked ${asked})${src}\n` +
+      `frames ${c.frames} · last ${ageText} · readyState ${v.readyState} · ${v.paused ? 'paused' : 'playing'} · rVFC ${rvfc ? 'yes' : 'no'}\n` +
+      `pose ${ch.describe()}${ql}${pz}${err}`;
     this.dom.probe.dataset.video = state;
   }
 
@@ -270,7 +280,7 @@ export class Engine {
         if (gen === this.loopGen) this.frame(gen, now, meta.mediaTime, meta.captureTime);
       });
     } else requestAnimationFrame((now) => {
-      if (gen === this.loopGen) this.frame(gen, now, frameKey(v));
+      if (gen === this.loopGen) this.frame(gen, now, this.clock!.source === 'timer' ? this.clock!.timerKey(now) : frameKey(v));
     });
   }
 

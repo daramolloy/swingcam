@@ -4,9 +4,7 @@
 //  - iOS / iPadOS (every browser is WebKit): no prompt API; Share > Add to Home Screen.
 //  - Android Firefox: menu > Install. Desktop Firefox and desktop Safari before 17: no install
 //    (Safari 17+ on macOS: File > Add to Dock).
-// Updates: the service worker waits (sw.js skips waiting only on the first install), the app
-// shows "Update ready", and only a tap activates the new worker and reloads, so an update never
-// reloads the page in the middle of a swing.
+// Registration and updates are src/pwa/update.ts; this side only reports when a worker is active.
 import type { UAInfo } from './caps.ts';
 
 export type InstallHint = { kind: 'prompt' | 'manual' | 'installed' | 'none'; text: string };
@@ -21,44 +19,10 @@ export function installHint(ua: UAInfo, s: { standalone: boolean; prompt: boolea
   return { kind: 'none', text: '' };
 }
 
-type Worker = EventTarget & { state: string; postMessage(m: unknown): void };
-type Reg = EventTarget & { installing: Worker | null; waiting: Worker | null };
-type Container = EventTarget & { controller: unknown };
-
-/** Watch a registration for a new worker; onReady when one is installed and waiting. */
-export function watchUpdates(reg: Reg, container: Container, onReady: () => void, reload: () => void = () => location.reload()) {
-  let asked = false;
-  let reported = false;
-  const ready = () => {
-    if (reported) return;
-    reported = true;
-    onReady();
-  };
-  if (reg.waiting && container.controller) ready();
-  reg.addEventListener('updatefound', () => {
-    const w = reg.installing;
-    if (!w) return;
-    w.addEventListener('statechange', () => {
-      // installed while another worker controls the page = an update (not the first install)
-      if (w.state === 'installed' && container.controller) ready();
-    });
-  });
-  container.addEventListener('controllerchange', () => {
-    if (asked) reload();
-  });
-  return {
-    apply() {
-      asked = true;
-      reg.waiting?.postMessage({ type: 'SKIP_WAITING' });
-    },
-  };
-}
-
 /** Live PWA state (window.__swingcam.pwa once the engine runs; the UI subscribes). */
-export const pwaStatus = { sw: 'none' as 'none' | 'registering' | 'active' | 'error', install: '' as InstallHint['kind'] | '', update: false };
+export const pwaStatus = { sw: 'none' as 'none' | 'active' };
 type Listener = () => void;
 const listeners = new Set<Listener>();
-let applyUpdate: (() => void) | null = null;
 let installEvent: (Event & { prompt(): Promise<void> }) | null = null;
 const changed = () => listeners.forEach((l) => l());
 
@@ -79,29 +43,10 @@ export function initPwa(prod: boolean) {
     changed();
   });
   if (!prod || !('serviceWorker' in navigator)) return;
-  const register = () => {
-    pwaStatus.sw = 'registering';
-    navigator.serviceWorker
-      .register('./sw.js')
-      .then((reg) => {
-        applyUpdate = watchUpdates(reg, navigator.serviceWorker, () => {
-          pwaStatus.update = true;
-          changed();
-        }).apply;
-        return navigator.serviceWorker.ready;
-      })
-      .then(() => {
-        pwaStatus.sw = 'active';
-        changed();
-      })
-      .catch((e) => {
-        pwaStatus.sw = 'error';
-        console.warn('service worker', e);
-        changed();
-      });
-  };
-  if (document.readyState === 'complete') register();
-  else window.addEventListener('load', register, { once: true });
+  void navigator.serviceWorker.ready.then(() => {
+    pwaStatus.sw = 'active';
+    changed();
+  });
 }
 
 export const hasInstallPrompt = () => !!installEvent;
@@ -111,8 +56,4 @@ export async function promptInstall() {
   installEvent = null;
   changed();
   await e?.prompt();
-}
-
-export function applyPwaUpdate() {
-  applyUpdate?.();
 }

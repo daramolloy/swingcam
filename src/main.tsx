@@ -3,9 +3,10 @@ import { createRoot } from "react-dom/client";
 import App from "./App.tsx";
 import { initPwa } from "./device/pwa.ts";
 import "./index.css";
+import { browserUpdateEnv, startUpdates } from "./pwa/update.ts";
+import { setUpdateStatus } from "./pwa/updateStatus.ts";
 
-// offline after the first load, install prompt, updates (production builds only; the dev server
-// serves sw.js unprocessed)
+// install prompt and service worker status (src/device/pwa.ts)
 initPwa(import.meta.env.PROD);
 
 createRoot(document.getElementById("root")!).render(
@@ -13,3 +14,10 @@ createRoot(document.getElementById("root")!).render(
     <App />
   </StrictMode>,
 );
+
+// offline after the first load, and updates that arrive (production builds only; the dev server
+// serves sw.js unprocessed)
+if (import.meta.env.PROD) {
+  const env = browserUpdateEnv(setUpdateStatus);
+  if (env) window.addEventListener("load", () => void startUpdates(env));
+}

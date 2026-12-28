@@ -3,7 +3,7 @@
 // (tests/helpers/fakeCamera.ts): camera selection front/rear with the rear best-accuracy mode,
 // the constraint fallback chain, frames flowing and pose running per browser, the adaptive
 // quality reacting to a slowed pose call, pausing when hidden (battery), buffers sized by the
-// camera rate (memory), PWA service worker, install prompt and update.
+// camera rate (memory), PWA service worker and install prompt.
 import { expect, test, type Page } from '@playwright/test';
 import { join } from 'node:path';
 import { installFakeCamera, type FakeCamOptions } from '../helpers/fakeCamera.ts';
@@ -16,7 +16,7 @@ type Debug = {
   quality: { adaptive: boolean; level: number; inputMax: number; stride: number; meanMs: number; budgetMs: number; changes: number };
   memory: { ringSlots: number; ringFps: number; replaySeconds: number };
   power: { paused: boolean; wakeLock: string };
-  pwa: { sw: string; install: string; update: boolean };
+  pwa: { sw: string };
   errors: string[];
   shots?: unknown[];
 };
@@ -170,23 +170,6 @@ test('PWA: the service worker activates and the install prompt is offered when t
   await page.getByTestId('install-button').click();
   expect(await page.evaluate(() => (window as unknown as { __prompted?: boolean }).__prompted)).toBe(true);
   console.log(`[${browserName}] service worker: ${hasSw ? (await dbg(page)).pwa.sw : 'not supported'}`);
-});
-
-test('PWA update: a new service worker waits, the app offers the update, a tap activates it and reloads', async ({ page, context, browserName }) => {
-  test.skip(browserName !== 'chromium', 'service worker script routing is Chromium-only in Playwright');
-  let version = 'v1';
-  await context.route('**/sw.js', async (r) => {
-    const res = await r.fetch();
-    r.fulfill({ response: res, body: (await res.text()) + `\n// test ${version}\n` });
-  });
-  await start(page);
-  await expect.poll(async () => (await dbg(page)).pwa.sw, { timeout: 60_000 }).toBe('active');
-  version = 'v2';
-  await page.evaluate(async () => (await navigator.serviceWorker.getRegistration())!.update());
-  await expect(page.getByTestId('update-banner')).toBeVisible({ timeout: 60_000 });
-  const reloaded = page.waitForEvent('load', { timeout: 60_000 });
-  await page.getByTestId('update-banner').getByRole('button').click();
-  await reloaded;
 });
 
 // One shot through the stepped clip in rear mode: the big post-swing results and the spoken

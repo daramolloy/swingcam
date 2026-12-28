@@ -17,7 +17,7 @@ export function RangeLab() {
     const pure = (p: number, f: number, lp = 3) => ({ found: true, lowPointCm: lp, pathDeg: p, faceDeg: f });
     const shot = modelShot(club, club.tourClubMph * MPH, 'clubhead', 1, pure(path, face), 'right');
     // a spread of earlier shots for the dispersion view
-    const previous = [-4, -2, 0, 1, 3, 5].map((d, i) => modelShot(club, club.tourClubMph * MPH * (0.94 + 0.02 * i), 'clubhead', 1, pure(d * 0.6, d * 0.2, 1 + i), 'right').flight);
+    const previous = [-4, -2, 0, 1, 3, 5].map((d, i) => modelShot(club, club.tourClubMph * MPH * (0.94 + 0.02 * i), 'clubhead', 1, pure(d * 1.2, d * 0.5, 1 + i), 'right').flight);
     return { shot, previous };
   }, [club, path, face]);
   return (

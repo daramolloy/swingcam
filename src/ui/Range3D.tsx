@@ -25,11 +25,11 @@ function skyDome() {
     side: THREE.BackSide,
     depthWrite: false,
     fog: false,
-    uniforms: { top: { value: SKY_TOP }, horizon: { value: SKY_HORIZON }, sun: { value: new THREE.Vector3(-0.35, 0.25, -1).normalize() } },
+    uniforms: { top: { value: SKY_TOP }, horizon: { value: SKY_HORIZON }, sun: { value: new THREE.Vector3(-0.45, 0.06, -1).normalize() } },
     vertexShader: 'varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
     fragmentShader: `uniform vec3 top; uniform vec3 horizon; uniform vec3 sun; varying vec3 vDir;
       void main(){ float h = clamp(vDir.y, 0.0, 1.0); vec3 c = mix(horizon, top, pow(h, 0.55));
-        float s = max(dot(normalize(vDir), sun), 0.0); c += vec3(1.0,0.72,0.45) * (pow(s, 12.0) * 0.35 + pow(s, 400.0) * 1.5);
+        float s = max(dot(normalize(vDir), sun), 0.0); c += vec3(1.0,0.72,0.45) * (pow(s, 32.0) * 0.18 + pow(s, 1200.0) * 0.8);
         gl_FragColor = vec4(c, 1.0); }`,
   });
   return new THREE.Mesh(geo, mat);
@@ -151,13 +151,15 @@ const ease = (u: number) => (u < 0.5 ? 2 * u * u : 1 - (-2 * u + 2) ** 2 / 2);
 function cameraTarget(view: RangeView, aspect: number, f: Flight | null, prev: Flight[], ballPos: THREE.Vector3 | null, pos: THREE.Vector3, look: THREE.Vector3) {
   const end = f ? toV3(f.points[f.points.length - 1]) : new THREE.Vector3(0, 0, -150);
   if (view === 'top') {
-    // fit every landing point (this shot and the earlier ones) and the tee into a top-down view
+    // dispersion: fit the landing points (this shot and the earlier ones) with some margin;
+    // vertical fov 50 deg, so the visible half-height at distance h is about 0.47 h
     const lands = [...prev.slice(-30), ...(f ? [f] : [])].map((x) => toV3(x.points[x.points.length - 1]));
-    const box = new THREE.Box3().setFromPoints([...lands, end, new THREE.Vector3(0, 0, 0)]);
+    const box = new THREE.Box3().setFromPoints(lands.length ? lands : [end]);
     const c = box.getCenter(new THREE.Vector3());
     const size = box.getSize(new THREE.Vector3());
-    const h = Math.max(60, Math.max(size.z, (size.x / aspect) * 1.2) * 1.05);
-    pos.set(c.x, h, c.z + h * 0.08);
+    const span = Math.max(size.z, size.x / Math.max(0.4, aspect)) + 30;
+    const h = Math.max(40, span / 0.93);
+    pos.set(c.x, h, c.z + h * 0.05);
     look.set(c.x, 0, c.z);
     return;
   }
@@ -167,9 +169,15 @@ function cameraTarget(view: RangeView, aspect: number, f: Flight | null, prev: F
     look.set(ballPos.x, ballPos.y * 0.9, ballPos.z - 30);
     return;
   }
+  if (view === 'fly' && f) {
+    // the ball is down: settle behind and above the landing spot
+    pos.set(end.x * 0.9, 9, end.z + 32);
+    look.set(end.x, 0, end.z - 6);
+    return;
+  }
   const apex = f ? f.apexM : 25;
-  pos.set(0, 3.5 + apex * 0.12, 14);
-  look.set(end.x * 0.5, apex * 0.3, end.z * 0.6);
+  pos.set(0, 6 + apex * 0.2, 20);
+  look.set(end.x * 0.5, apex * 0.35, end.z * 0.55);
 }
 
 export function Range3D({ flight, previous, units, roll = null, initialView = 'fly' }: Props) {

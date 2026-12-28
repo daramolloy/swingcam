@@ -197,3 +197,17 @@ describe('provenance: every number says where it comes from', () => {
     expect(none.carry.confidence).toBeLessThan(withMat.carry.confidence);
   });
 });
+
+describe("force breakdown for the pipeline view", () => {
+  it("forcesAt uses the same spin- and Reynolds-dependent coefficients as simulate", async () => {
+    const { forcesAt, BALL } = await import("../../src/core/rk4.ts");
+    const l = launchOf(PGA[4]);
+    const v = { x: l.ballSpeedMps, y: 0, z: 0 };
+    const f = forcesAt(l, 0, v);
+    const w = (l.spinRpm * 2 * Math.PI) / 60;
+    const c = aero((BALL.radiusM * w) / l.ballSpeedMps, reynolds(l.ballSpeedMps));
+    const k = (0.5 * 1.204 * Math.PI * BALL.radiusM ** 2) / BALL.massKg;
+    expect(-f.drag.x).toBeCloseTo(k * c.cd * l.ballSpeedMps ** 2, 6);
+    expect(f.magnus.y).toBeCloseTo(k * c.cl * l.ballSpeedMps ** 2, 6);
+  });
+});

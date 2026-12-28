@@ -22,7 +22,34 @@ import { boxBlur } from './illumination.ts';
 
 export const TOPDOWN_PX_PER_CM = 8;
 
-export type DivotOptions = { ballLineCm: number; handedness: 'right' | 'left'; /** extra face cue from the wrists, degrees */ wristCueDeg?: number };
+export type DivotOptions = {
+  ballLineCm: number;
+  handedness: 'right' | 'left';
+  /** extra face cue from the wrists, degrees */
+  wristCueDeg?: number;
+  /** filled with the intermediate images when given (Pipeline debug view) */
+  debug?: Partial<DivotDebug>;
+};
+
+/** The divot stage's intermediates, all top-down at TOPDOWN_PX_PER_CM. */
+export type DivotDebug = {
+  before: ImageLike;
+  after: ImageLike;
+  /** excess-green drop before - after per pixel */
+  drop: Float32Array;
+  /** raw threshold mask (before green enough and drop over the threshold) */
+  raw: Uint8Array;
+  /** after open 3x3 + close 5x5 */
+  cleaned: Uint8Array;
+  /** minAreaRect of the chosen blob, top-down px */
+  boxPx: Pt[] | null;
+  width: number;
+  height: number;
+  ppc: number;
+  threshold: number;
+  minExcessGreen: number;
+  blobAreaCm2: number;
+};
 
 export type DivotResult = {
   found: boolean;
@@ -106,7 +133,7 @@ export function brushMask(eb: Float32Array, eaRaw: Float32Array, W: number, H: n
       if (xa < 0 || ya < 0 || xa >= W || ya >= H) continue;
       if (eb[i] > profile.minExcessGreen) drop[i] = Math.max(0, eb[i] - eaRaw[ya * W + xa]);
     }
-  const D = boxBlur(drop, W, H, Math.max(1, Math.round(0.45 * ppc)));
+  const D = boxBlur(drop, W, H, Math.max(1, Math.round(0.3 * ppc)));
   // noise level of the density over the mat interior
   const vals: number[] = [];
   for (let y = m; y < H - m; y += 3) for (let x = m; x < W - m; x += 3) vals.push(D[y * W + x]);
@@ -133,6 +160,12 @@ export function analyzeDivot(cv: CV, before: ImageLike, after: ImageLike, fit: M
   const W = a.width, H = a.height;
   const eb = excessGreen(b), ea = excessGreen(a);
   const mask = brushMask(eb, ea, W, H, profile, ppc);
+  const dbg = opts.debug;
+  if (dbg) {
+    const drop = new Float32Array(W * H);
+    for (let i = 0; i < drop.length; i++) drop[i] = eb[i] - ea[i];
+    Object.assign(dbg, { before: b, after: a, drop, raw: mask.slice(), width: W, height: H, ppc, threshold: profile.divotDrop, minExcessGreen: profile.minExcessGreen, boxPx: null, blobAreaCm2: 0 });
+  }
   const side = opts.handedness === 'right' ? 1 : -1;
 
   return withScope(cv, (s) => {
@@ -142,6 +175,7 @@ export function analyzeDivot(cv: CV, before: ImageLike, after: ImageLike, fit: M
     const k5 = s.add(cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(5, 5)));
     cv.morphologyEx(m, m, cv.MORPH_OPEN, k3);
     cv.morphologyEx(m, m, cv.MORPH_CLOSE, k5);
+    if (dbg) dbg.cleaned = new Uint8Array(m.data);
     const contours = s.add(new cv.MatVector());
     const hier = s.mat();
     cv.findContours(m, contours, hier, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_NONE);
@@ -152,12 +186,14 @@ export function analyzeDivot(cv: CV, before: ImageLike, after: ImageLike, fit: M
       if (ar > bestArea) { bestArea = ar; best = i; }
     }
     const areaCm2 = bestArea / (ppc * ppc);
+    if (dbg) dbg.blobAreaCm2 = best < 0 ? 0 : areaCm2;
     if (best < 0 || areaCm2 < MIN_AREA_CM2) return { found: false, topdown: a };
     const cnt = s.add(contours.get(best));
     const mo = cv.moments(cnt, false);
     const c = { x: mo.m10 / mo.m00, y: mo.m01 / mo.m00 };
     const rr = cv.minAreaRect(cnt);
     const box = (cv.RotatedRect.points(rr) as Pt[]).map((p) => ({ x: p.x, y: p.y }));
+    if (dbg) dbg.boxPx = box;
     // long edge of the box = divot axis
     const e1 = { x: box[1].x - box[0].x, y: box[1].y - box[0].y };
     const e2 = { x: box[2].x - box[1].x, y: box[2].y - box[1].y };

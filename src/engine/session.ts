@@ -15,7 +15,24 @@ export type Replay = { ring: FrameRing<ReplaySlot>; width: number; height: numbe
 /** Full-resolution still of the camera frame (for the mat), unmirrored. */
 export type Still = { t: number; image: ImageData };
 
-export type ShotCapture = { timing: SwingTiming; replay: Replay; before: Still | null; after: Still | null; address: Still | null; fps: number };
+/** Hands (mean of the wrists, normalized image coordinates) and state per frame. */
+export type TracePoint = { t: number; x: number; y: number; state: SwingState };
+
+export type ShotCapture = {
+  timing: SwingTiming;
+  replay: Replay;
+  before: Still | null;
+  after: Still | null;
+  address: Still | null;
+  fps: number;
+  /** the last TRACE_SECONDS of hand trace and states up to 'after' */
+  trace: TracePoint[];
+  events: SwingEvent[];
+};
+
+export const TRACE_SECONDS = 6;
+const TRACE_N = TRACE_SECONDS * 60 + 1;
+const STATES: SwingState[] = ['IDLE', 'ADDRESS', 'BACKSWING', 'DOWNSWING', 'FOLLOW_THROUGH', 'PROCESS'];
 
 const BADGE: Record<SwingState, string> = {
   IDLE: 'READY',
@@ -55,6 +72,25 @@ export class SwingSession {
   events: SwingEvent[] = [];
   /** raw landmarks of the last seconds, for saving a shot as a session file */
   readonly log = new LandmarkLog(8, 60);
+  // preallocated trace ring (written every frame, read only when a shot is captured)
+  private trT = new Float64Array(TRACE_N);
+  private trX = new Float32Array(TRACE_N);
+  private trY = new Float32Array(TRACE_N);
+  private trS = new Uint8Array(TRACE_N);
+  private trHead = 0;
+  private trCount = 0;
+
+  /** The trace, oldest first, within the last TRACE_SECONDS. */
+  trace(): TracePoint[] {
+    const out: TracePoint[] = [];
+    if (!this.trCount) return out;
+    const newest = this.trT[(this.trHead - 1 + TRACE_N) % TRACE_N];
+    for (let k = this.trCount; k >= 1; k--) {
+      const i = (this.trHead - k + TRACE_N) % TRACE_N;
+      if (this.trT[i] >= newest - TRACE_SECONDS) out.push({ t: this.trT[i], x: this.trX[i], y: this.trY[i], state: STATES[this.trS[i]] });
+    }
+    return out;
+  }
 
   constructor(engine: Engine, hooks: SessionHooks, handedness: 'right' | 'left' = 'right') {
     this.engine = engine;
@@ -111,8 +147,17 @@ export class SwingSession {
       }
     });
     const evs = this.machine.update(f.tS, lms);
-    for (const e of evs) this.handle(e, f);
     const st = this.machine.state;
+    {
+      const i = this.trHead;
+      this.trT[i] = f.tS;
+      this.trX[i] = lms ? (lms[15].x + lms[16].x) / 2 : NaN;
+      this.trY[i] = lms ? (lms[15].y + lms[16].y) / 2 : NaN;
+      this.trS[i] = STATES.indexOf(st);
+      this.trHead = (i + 1) % TRACE_N;
+      this.trCount = Math.min(this.trCount + 1, TRACE_N);
+    }
+    for (const e of evs) this.handle(e, f);
     this.engine.debug.state = st;
     if (st !== this.lastState) {
       this.lastState = st;
@@ -153,6 +198,8 @@ export class SwingSession {
           after,
           address: this.address,
           fps: this.engine.fps,
+          trace: this.trace(),
+          events: this.events.filter((x) => x.t >= e.timing.addressT - 0.5),
         });
         this.machine.finishProcessing();
         break;

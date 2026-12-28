@@ -10,13 +10,16 @@
 // frame metadata, so a captureTime in another time base cannot freeze or distort the counter.
 import { FpsMeter } from './fpsMeter.ts';
 
-export type FrameSource = 'rvfc' | 'currentTime';
+export type FrameSource = 'rvfc' | 'currentTime' | 'timer';
 export type VideoState = 'ok' | 'video paused' | 'no frames yet' | 'no new frames';
 
 /** A captureTime is used only if it is in the performance.now() time base (within this of now). */
 const CAPTURE_TOLERANCE_MS = 1000;
 /** No new frame for this long counts as stalled. */
 export const STALL_MS = 1000;
+/** Polling saw nothing for this long while the video claims to play: use the timer. */
+export const TIMER_AFTER_MS = 2000;
+export const TIMER_FPS = 30;
 
 export class FrameClock {
   source: FrameSource;
@@ -30,6 +33,7 @@ export class FrameClock {
   /** watchdog: last currentTime it saw, and when it changed */
   private wdTime = NaN;
   private wdChangedMs = -1;
+  private wdStartMs = -1;
 
   constructor(hasRvfc: boolean) {
     this.source = hasRvfc ? 'rvfc' : 'currentTime';
@@ -58,6 +62,16 @@ export class FrameClock {
     this.lastDoneMs = nowMs;
   }
 
+  /** ms since the last new frame, or null before the first. */
+  lastFrameAgeMs(nowMs: number): number | null {
+    return this.lastNewMs < 0 ? null : nowMs - this.lastNewMs;
+  }
+
+  /** Frame key in timer mode: one frame per 1/TIMER_FPS s slot. */
+  timerKey(nowMs: number): number {
+    return Math.floor(nowMs / (1000 / TIMER_FPS));
+  }
+
   /** Measured camera fps at wall time nowMs; 0 once frames have stalled. */
   fps(nowMs: number): number {
     if (this.lastNewMs < 0 || nowMs - this.lastNewMs > STALL_MS) return 0;
@@ -74,13 +88,24 @@ export class FrameClock {
   /**
    * Watchdog tick (every ~500 ms, independent of frame callbacks). Returns true when the clock
    * should switch from rVFC to polling: rVFC has delivered nothing for STALL_MS while the frame
-   * key keeps moving (frames are decoded but the callback never fires).
+   * key keeps moving (frames are decoded but the callback never fires). Also returns true when
+   * polling should give way to the timer: nothing has moved for TIMER_AFTER_MS although the
+   * video reports it is playing with data (the timer then processes whatever the element shows).
    */
-  watchdog(nowMs: number, currentTime: number): boolean {
+  watchdog(nowMs: number, currentTime: number, video: { playing: boolean } = { playing: false }): boolean {
+    if (this.wdStartMs < 0) this.wdStartMs = nowMs;
     if (currentTime !== this.wdTime) {
       // the first sighting is not movement
       if (!Number.isNaN(this.wdTime)) this.wdChangedMs = nowMs;
       this.wdTime = currentTime;
+    }
+    if (this.source === 'currentTime') {
+      const last = Math.max(this.lastNewMs, this.wdChangedMs, this.wdStartMs);
+      if (video.playing && nowMs - last >= TIMER_AFTER_MS) {
+        this.source = 'timer';
+        return true;
+      }
+      return false;
     }
     if (this.source !== 'rvfc') return false;
     const last = Math.max(this.lastNewMs, this.lastDoneMs);

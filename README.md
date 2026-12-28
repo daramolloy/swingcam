@@ -79,6 +79,114 @@ dispersion plot and per-club averages.
   273 yd (published 275).
 - **Range**: Three.js flat range with yardage flags and a glowing arc, rendered on demand.
 
+## Troubleshooting on the device
+
+- **Which build is running?** The probe panel (first line), the start screen and Settings → Version
+  show `v<git sha> · built <day> <month> <hh:mm>` (`-dirty` = built with uncommitted changes). The
+  service worker takes over as soon as a new build is cached (`skipWaiting` + `clients.claim`); the
+  page checks for a new `sw.js` on every load and whenever it becomes visible again, says
+  *New version, reloading…* and reloads once (a second change within 30 s only offers a Reload button,
+  so it can never loop). Page loads are network-first (3 s timeout), so a deploy shows up on the next
+  load when online.
+- **Probe lines.** 1: version. 2: resolution, measured fps (asked fps), `polled` or `timer` when
+  `requestVideoFrameCallback` is missing or silent (polling the decoded-frame counter; the timer
+  processes the element at 30 Hz when nothing at all moves although the video says it is playing).
+  3: frames received, age of the last frame, `readyState`, playing or paused, `rVFC yes/no`.
+  4: pose times (warm-up and steady state per delegate). Errors from the frame loop follow.
+- **Camera.** The visible preview is the camera `<video>` itself (muted, `playsinline`, autoplay,
+  mirrored with a CSS transform, overlay canvas on top); `play()` runs inside the Start camera tap;
+  pose reads frames from that same element. Tap the probe to resume a paused video.
+- **Mat.** *Reset mat* (top bar, always visible) clears the saved corners and any manual edits,
+  fits again at once and says what came out (`Mat found (poly, 2.0 mm per px)` or the reason it
+  was not). It is offered again next to the warning when the re-fit at address finds the mat moved.
+  *Mat debug* shows the fit live: the mat-colour mask (magenta), every candidate blob (red =
+  rejected, grey = not used) with its fitted 4-gon, the chosen quadrilateral (green) and, in the
+  panel, each candidate's area, fill and the reason it was rejected (too small, not four-sided, cut
+  off by the frame edge). *Learn colour* then a tap on a plain part of the mat sets the hue range
+  and the saturation and brightness floors from the pixels around the tap. Settings → Mat colour has
+  the same thresholds as sliders (hue range in degrees, saturation ≥, brightness ≥, minimum area in
+  % of the frame) and a Defaults button (hue 70–170°, saturation ≥ 0.12, brightness ≥ 0.12, area ≥
+  0.5 %: a green turf mat, also pale fibres under warm light; wood, grey and beige floors and white
+  lines are out). *Drag corners* (or the Mat button) always works, fit or no fit.
+
+### Diagnostics file
+
+*Save diagnostics* (Settings → Version, or the Mat debug panel) builds one zip and hands it to the
+share sheet (AirDrop, Mail, Save to Files). If iOS refuses the share because building the file took
+too long after the tap, a *Share file* button appears; where there is no share sheet the file is
+downloaded. Name: `swingcam-diag-<sha>-<yyyymmdd>-<hhmmss>.zip` (time in UTC). The zip is stored
+(not compressed) and holds:
+
+| File | Content |
+| --- | --- |
+| `diagnostics.json` | see below |
+| `frame.png` | the current camera frame, full resolution, **unmirrored** (what the pipeline sees) |
+| `mask.png` | the mat-colour mask after morphology, white = mat colour, same size as the frame |
+| `mat-debug.png` | the frame with the mask (magenta), the candidates and the chosen quadrilateral drawn on it |
+
+`diagnostics.json` (`"format": "swingcam-diagnostics/1"`):
+
+| Key | Content |
+| --- | --- |
+| `createdAt` | ISO time |
+| `version` | `{ sha, builtAt }` of the build |
+| `device` | `userAgent`, `platform`, `screen` (`width`, `height`, `dpr`, `orientation`), `viewport`, `standalone` (home-screen app) |
+| `probe` | the probe panel text, lines separated by `\n` |
+| `engine` | `camera` (`width`, `height`, `fps`, `frames`, `settingsFps`), `pose` (`frames`, `detected`, `delegate`, `ms` steady, `warmupMs`, `gpuMs`, `cpuMs`, `summary`), `video` (`state`, `source` rvfc/currentTime/timer, `paused`, `readyState`, `frames`, `lastFrameAgeMs`, `rvfc`), `errors` (last 5), `state` |
+| `camera` | the video track: `label`, `readyState`, `muted`, `settings` (`getSettings()`: width, height, frameRate, facingMode, …) and `capabilities` (`getCapabilities()`, null where missing) |
+| `settings` | all settings, including `matColor` and `manualCorners` |
+| `mat` | `source` (auto/manual/none), `warning`, `reason`, `fitMs`, `fit` (`method`, `corners` TL TR BR BL in frame px, `pxPerCm`, `mmPerPx`, `widthCm`, `depthCm`) or null |
+| `matDebug` | the auto fit on `frame.png`: `width`, `height`, `maskPct`, `color` (thresholds used), `reason`, `candidates` (largest first: `status` chosen/rejected/not used, `reason`, `areaPct`, `fill`, `solidity`, `borderShare`, `quad`) |
+| `files` | what each PNG is, or `missing` (camera not running) |
+
+Since the Pipeline view, the file also holds a Pipeline snapshot (live camera, with the last swing
+when there is one) so every stage can be replayed: the key `pipeline` in `diagnostics.json` is the
+snapshot with each image replaced by `{"$image": "pipeline/<name>"}`, and the images are in the zip
+under `pipeline/`: `camera.png` (the frame, also used for pose and the mat), `before.png` and
+`after.png` (full-resolution stills at takeaway and finish), `speed-NNN.png` (every buffered frame
+within 0.15 s of impact, ring resolution, exact) and `ring-NNN.jpg` (every third buffered frame
+elsewhere, for the filmstrip). The rest of the snapshot: `camera` (numbers as in the probe),
+`pose` (33 landmarks with visibility, delegate, times), `swing` (`trace` of hand position and
+state per frame, `events`, `timing`), `ring` (`count`, `spanS`, `beforeT`, `impactT`, `afterT`),
+`shot.timing` and `settings`. Older files without the key load too (camera and mat stages only).
+
+Read it on the laptop with `unzip`, or `python3 -c "import zipfile,json;z=zipfile.ZipFile('f.zip');print(json.loads(z.read('diagnostics.json'))['probe'])"`.
+
+## Pipeline view
+
+*Pipeline* (top bar, and on the start screen) walks through the nine stages one at a time, each with
+its own picture, its key numbers and a status: green, amber (works, but check), red (broken) or grey
+(waiting, e.g. no swing yet), with a one-line reason, so the first red stage shows where it breaks
+(*Breaks at …* in the header jumps there). Tap a stage in the list, or step with Back and Next (or
+the arrow keys).
+
+1. **Camera**: the raw frame, resolution, fps against the fps asked for, frames received, last
+   frame age, playing or paused, rVFC, a brightness histogram with exposure hints.
+2. **Pose**: keypoints and skeleton, a confidence bar per point, delegate and pose time.
+3. **Swing state**: the hand-height trace over time with the state strip under it and the frames
+   where address, takeaway, top, impact and finish were detected; tempo, sway, hand speed.
+4. **Ring buffer**: a filmstrip of the buffered frames with before, impact and after marked.
+5. **Mat**: the colour mask, every candidate with its 4-gon, the chosen quadrilateral, the
+   top-down warp with a 10 cm grid, mm per px.
+6. **Divot**: warped before and after, the excess-green drop as a heat map, the threshold mask,
+   the cleaned mask, the blob with its rotated rectangle, the ball line, low point, path, face
+   (labelled estimates).
+7. **Speed**: the frames around impact with the clubhead sightings, the darker-than-before mask
+   in the mat band with the track, the clubhead, wrist and default estimates, the scale and the
+   calibration factor, the club speed used.
+8. **Launch**: ball speed, VLA, HLA, spin axis and spin, each with the formula and inputs it came
+   from, and a top view (path, face, start line) and a side view (launch angle).
+9. **Flight**: the RK4 trajectory from the side and from above with gravity, drag and Magnus
+   arrows at five points; carry, offline, apex, flight time, landing angle.
+
+Sources: **Live** (refreshed every second; stages 3 to 9 from the last swing), **Last swing**
+(everything from the captured shot), and **Load file…** (a diagnostics zip; works with the camera
+off, so a device's data can be replayed on the laptop: open the app, *Pipeline view* on the start
+screen, *Load file…*). *Save diagnostics* in the header saves the snapshot on show. The view
+computes nothing while it is closed; the frame loop only writes a small preallocated hand trace.
+`window.__swingcamPipeline` holds the stages' ids, statuses, reasons and numbers (for tests and
+scripts).
+
 ## Development (WSL)
 
 ```bash

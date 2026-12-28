@@ -22,7 +22,7 @@ export type CameraInfo = {
   note: string;
 };
 
-export type CameraRequest = { camera: CameraChoice; width: number; height: number; fps: number; deviceId?: string; os?: string };
+export type CameraRequest = { camera: CameraChoice; width: number; height: number; fps: number; deviceId?: string; os?: string; portrait?: boolean };
 
 export async function openCamera(video: HTMLVideoElement, req: CameraRequest): Promise<{ stream: MediaStream; info: CameraInfo }> {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('This browser has no camera API (open the page over HTTPS).');

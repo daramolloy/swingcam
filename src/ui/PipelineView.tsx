@@ -4,7 +4,7 @@
 // file loaded back in. Nothing runs while it is closed.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { inputFromDiagnostics } from '../debug/capture.ts';
-import { firstRed, runStages, type PipelineInput, type Stage } from '../debug/pipeline.ts';
+import { firstRed, runStages, STAGE_ORDER, type MatData, type PipelineInput, type Stage, type StageId } from '../debug/pipeline.ts';
 import type { CV } from '../vision/cv.ts';
 import { versionLabel } from '../version.ts';
 import { drawStage, STATUS_COLOR } from './pipelineDraw.ts';
@@ -21,12 +21,17 @@ export function PipelineView(props: {
   getSwing: () => PipelineInput | null;
   onSave: (inp: PipelineInput | null) => void;
   onClose: () => void;
+  /** open at this stage (the health card's rows) */
+  initialStage?: StageId | null;
+  /** the live mat tools over the preview: learn the colour from a tap, drag the corners */
+  onMatTools?: () => void;
+  onCorners?: () => void;
 }) {
   const [source, setSource] = useState<Source>(props.hasSwing ? 'swing' : 'live');
   const [input, setInput] = useState<PipelineInput | null>(null);
   const [fileInput, setFileInput] = useState<PipelineInput | null>(null);
   const [stages, setStages] = useState<Stage[]>([]);
-  const [sel, setSel] = useState(0);
+  const [sel, setSel] = useState(() => Math.max(0, props.initialStage ? STAGE_ORDER.indexOf(props.initialStage) : 0));
   const [error, setError] = useState('');
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -171,6 +176,7 @@ export function PipelineView(props: {
                 <span data-testid="stage-reason" className="text-sm text-neutral-300">{stage.reason}</span>
               </div>
               <canvas ref={canvasRef} data-testid="stage-canvas" width={CANVAS_W} height={CANVAS_H} className="w-full h-auto rounded-2xl bg-[#0b0f14]" />
+              {stage.id === 'mat' && <MatDetails data={stage.data as MatData} onMatTools={props.onMatTools} onCorners={props.onCorners} />}
               <dl className="grid grid-cols-[repeat(auto-fill,minmax(15rem,1fr))] gap-2">
                 {stage.metrics.map((m) => (
                   <div key={m.label} className="rounded-xl bg-white/5 px-3 py-2">
@@ -189,6 +195,40 @@ export function PipelineView(props: {
           )}
         </main>
       </div>
+    </div>
+  );
+}
+
+const CAND_DOT = { chosen: 'bg-green-500', rejected: 'bg-red-500', 'not used': 'bg-neutral-400' } as const;
+
+/** Mat stage extras (what Mat debug showed): the colour thresholds, every candidate with why it
+ *  was chosen or rejected, and the live tools. */
+function MatDetails({ data, onMatTools, onCorners }: { data: MatData; onMatTools?: () => void; onCorners?: () => void }) {
+  const d = data.debug;
+  return (
+    <div data-testid="pipeline-mat-details" className="rounded-xl bg-white/5 px-3 py-2 space-y-2">
+      {d && (
+        <>
+          <p className="text-xs text-neutral-300">
+            Thresholds: hue {d.color.hueMin}–{d.color.hueMax}°, sat ≥ {d.color.satMin}, value ≥ {d.color.valMin}, area ≥ {d.color.minAreaPct}% · mask {d.maskPct.toFixed(1)}% of the frame
+          </p>
+          <ol data-testid="pipeline-mat-candidates" className="space-y-1 text-xs max-h-40 overflow-y-auto">
+            {d.candidates.length === 0 && <li className="text-neutral-400">no green areas</li>}
+            {d.candidates.map((c, i) => (
+              <li key={i} className="flex gap-2 items-start">
+                <span className={`mt-1 w-2 h-2 rounded-full shrink-0 ${CAND_DOT[c.status]}`} />
+                <span><b>#{i + 1}</b> {c.areaPct.toFixed(1)}% · fill {(100 * c.fill).toFixed(0)}% · {c.status}: {c.reason}</span>
+              </li>
+            ))}
+          </ol>
+        </>
+      )}
+      {(onMatTools || onCorners) && (
+        <div className="flex flex-wrap gap-2">
+          {onMatTools && <button data-testid="pipeline-mat-tools" className="px-4 min-h-11 rounded-xl bg-white/10 text-sm" onClick={onMatTools}>Live mat tools (learn the colour)</button>}
+          {onCorners && <button data-testid="pipeline-mat-corners" className="px-4 min-h-11 rounded-xl bg-white/10 text-sm" onClick={onCorners}>Drag the corners</button>}
+        </div>
+      )}
     </div>
   );
 }

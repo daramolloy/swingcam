@@ -43,6 +43,10 @@ import { buildDiagnostics, shareOrDownload } from './diag/diagnostics.ts';
 import { onUpdateStatus } from './pwa/updateStatus.ts';
 import { versionLabel } from './version.ts';
 import { PipelineView } from './ui/PipelineView.tsx';
+import { HealthCard, HealthChip } from './ui/v2/HealthCard.tsx';
+import { healthRows, healthSummary, type HealthAction, type HealthRow } from './core/health.ts';
+import { PlacementCheck } from './core/placement.ts';
+import type { StageId } from './debug/pipeline.ts';
 import { liveInput, swingInput } from './debug/capture.ts';
 import type { PipelineInput } from './debug/pipeline.ts';
 
@@ -116,6 +120,13 @@ export default function App() {
   const lastImageRef = useRef<ImageData | null>(null);
   const [cvReady, setCvReady] = useState(false);
   const [pipelineOpen, setPipelineOpen] = useState(false);
+  const [pipelineStage, setPipelineStage] = useState<StageId | null>(null);
+  // health: one chip in the top bar, one card with a row per part (refreshed every second)
+  const [healthOpen, setHealthOpen] = useState(false);
+  const [health, setHealth] = useState<HealthRow[]>([]);
+  const lumaCanvas = useRef<HTMLCanvasElement | null>(null);
+  // face-on or down the target line, from the last seconds of pose and the mat fit
+  const placementRef = useRef(new PlacementCheck());
   const shotRef = useRef<Shot | null>(null);
   shotRef.current = shot;
 
@@ -128,14 +139,74 @@ export default function App() {
   const getLive = (): PipelineInput | null => { const c = pipelineCtx(); return c ? liveInput(c) : null; };
   const getSwing = (): PipelineInput | null => { const c = pipelineCtx(); return c && c.shot ? swingInput({ ...c, shot: c.shot }) : null; };
 
-  function openPipeline() {
+  function openPipeline(stage: StageId | null = null) {
+    setPipelineStage(stage);
     setPipelineOpen(true);
     setSide(null);
+    setHealthOpen(false);
     // OpenCV for the mat and divot stages, also when the camera is off (replaying a file)
     matRef.current.init().then(() => setCvReady(true), (e) => setError(String(e)));
   }
 
   useEffect(() => onUpdateStatus((st) => setUpdateStatus(st)), []);
+
+  /** Mean brightness of the picture from a 32x18 copy (about 1 ms, once a second). */
+  function pictureLuma(): number | null {
+    const v = videoRef.current;
+    if (!v || !v.videoWidth || status !== 'live') return null;
+    const c = (lumaCanvas.current ??= document.createElement('canvas'));
+    c.width = 32;
+    c.height = 18;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(v, 0, 0, 32, 18);
+    const d = ctx.getImageData(0, 0, 32, 18).data;
+    let sum = 0;
+    for (let i = 0; i < d.length; i += 4) sum += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    return sum / (d.length / 4);
+  }
+
+  useEffect(() => {
+    const tick = () => {
+      const d = engineRef.current?.debug;
+      const m = matRef.current.status;
+      const live = status === 'live' && !!d;
+      const rows = healthRows({
+        live,
+        camera: {
+          fps: d?.camera.fps ?? 0, frames: d?.camera.frames ?? 0, width: d?.camera.width ?? 0, height: d?.camera.height ?? 0,
+          lastFrameAgeMs: d?.video.lastFrameAgeMs ?? null, videoState: d?.video.state ?? '', paused: !!d?.video.paused && live,
+        },
+        pose: { delegate: d?.pose.delegate ?? '', ms: d?.pose.ms ?? 0, frames: d?.pose.frames ?? 0, detected: d?.pose.detected ?? 0, error: d?.pose.error ?? '' },
+        mat: { mode: pipelineSettings().matMode, cvReady: !!matRef.current.cv, fit: !!m.fit, source: m.source, warning: m.warning, notice: m.notice, reason: m.reason, pxPerCm: m.fit?.pxPerCm ?? null },
+        luma: live ? pictureLuma() : null,
+        placement: live ? placementNow() : undefined,
+        flow: live ? d!.flow ?? null : null,
+        version: versionLabel(),
+      });
+      setHealth((prev) => (JSON.stringify(prev) === JSON.stringify(rows) ? prev : rows));
+    };
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status]);
+
+  /** the placement verdict; also written to the setup guide's frame check */
+  function placementNow() {
+    const m = matRef.current.status;
+    const v = placementRef.current.verdict(pipelineSettings().matMode === 'mat' && m.fit ? m.fit.corners : null);
+    const fc = frameCheckRef.current;
+    fc.placement = v.verdict;
+    fc.placementReason = v.reason;
+    return v;
+  }
+
+  function healthAction(kind: HealthAction, row: HealthRow) {
+    if (kind === 'resume') engineRef.current?.resume();
+    else if (kind === 'refit') resetMat();
+    else openPipeline(row.stage ?? null);
+  }
 
   /** The current camera frame, full resolution, unmirrored (null before the camera runs). */
   function grabFrame(): ImageData | null {
@@ -367,7 +438,8 @@ export default function App() {
         v.pause();
         info = { width: v.videoWidth, height: v.videoHeight, requestedFps: 0, settingsFps: Number(params.get('clipfps') ?? 30), label: 'clip', facing: profile.mirror ? 'user' : 'environment', attempts: 0, note: '' };
       } else {
-        const cam = await openCamera(videoRef.current!, { camera: s0.camera, width: profile.width, height: profile.height, fps: profile.requestFps, os: caps.os });
+        // phones and tablets: portrait first (a standing golfer, head to feet); laptops keep landscape
+        const cam = await openCamera(videoRef.current!, { camera: s0.camera, width: profile.width, height: profile.height, fps: profile.requestFps, os: caps.os, portrait: caps.mobile });
         streamRef.current = cam.stream;
         info = cam.info;
       }
@@ -415,6 +487,8 @@ export default function App() {
         const fc = frameCheckRef.current;
         fc.person = !!f.landmarks;
         fc.fullBody = !!f.landmarks && fullBody(f.landmarks);
+        fc.mat = pipelineSettings().matMode === 'noMat' || !!mat.status.fit;
+        placementRef.current.push(f.tS, f.landmarks, f.w / f.h);
         fc.fps = eng.debug.camera.fps || eng.settingsFps || 0;
       });
       // keep looking for the mat while it is not found
@@ -579,23 +653,13 @@ export default function App() {
           </div>
           {/* what the badge is waiting for, in words (written by the session, no React per frame) */}
           <div ref={hintRef} data-testid="state-hint" className={`absolute left-2 sm:left-3 top-full -mt-1 max-w-[min(22rem,calc(100%-1rem))] px-2 py-0.5 rounded-md bg-bg/70 text-[11px] text-ink-2 truncate pointer-events-none empty:hidden ${status === 'live' ? '' : 'hidden'}`} />
-          {status === 'live' && (
-            <div className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar">
-              <button data-testid="mat-button" className="chip shrink-0" aria-pressed={editMat} onClick={() => setEditMat(!editMat)}>
-                Mat {matStatus?.source === 'manual' ? '(manual)' : matStatus?.fit ? '✓' : '?'}
-              </button>
-              <button data-testid="reset-mat" className="chip shrink-0" onClick={resetMat}>Reset mat</button>
-              <button data-testid="mat-debug-button" className="chip shrink-0" aria-pressed={matDebugOpen} onClick={() => { setMatDebugOpen(!matDebugOpen); setLearning(false); }}>
-                Mat debug
-              </button>
-            </div>
-          )}
+          <HealthChip level={healthSummary(health)} open={healthOpen} onClick={() => setHealthOpen((o) => !o)} />
           <div className="flex-1" />
           <nav data-testid="nav" aria-label="Main" className="flex items-center gap-1 shrink-0">
             {hasInstallPrompt() && (
               <button data-testid="install-button" className="btn btn-primary h-9 min-h-9 text-sm" onClick={() => void promptInstall()}>Install</button>
             )}
-            <NavButton id="pipeline" label="Pipeline" active={pipelineOpen} onClick={openPipeline} icon={<><path d="M12 3l9 5-9 5-9-5 9-5z" /><path d="M3 13l9 5 9-5" /></>} />
+            <NavButton id="pipeline" label="Pipeline" active={pipelineOpen} onClick={() => openPipeline()} icon={<><path d="M12 3l9 5-9 5-9-5 9-5z" /><path d="M3 13l9 5 9-5" /></>} />
             <NavButton id="stats" label="Stats" active={side === 'stats'} onClick={() => toggle('stats')} icon={<path d="M4 20V10M10 20V4M16 20v-7M22 20H2" />} />
             <NavButton id="drills" label="Drills" active={side === 'drills'} onClick={() => toggle('drills')} icon={<><circle cx="12" cy="12" r="8" /><circle cx="12" cy="12" r="3" /></>} />
             <NavButton id="history" label="History" active={side === 'history'} onClick={() => toggle('history')} icon={<><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5M12 7v5l3 2" /></>} />
@@ -623,7 +687,7 @@ export default function App() {
           >
             <span className="font-mono font-semibold text-accent">DEMO</span>
             <span className="text-ink-2 whitespace-nowrap">synthetic swing, not saved</span>
-            <button data-testid="demo-pipeline" className="underline text-accent whitespace-nowrap" onClick={openPipeline}>Stages</button>
+            <button data-testid="demo-pipeline" className="underline text-accent whitespace-nowrap" onClick={() => openPipeline()}>Stages</button>
             <button className="underline text-accent whitespace-nowrap" onClick={() => location.reload()}>My camera</button>
           </div>
         )}
@@ -637,21 +701,16 @@ export default function App() {
         </div>
       </header>
 
-      {(matStatus?.warning || matStatus?.notice) && !matDebugOpen && (
-        <div className="absolute z-10 top-[6.5rem] left-1/2 -translate-x-1/2 w-max max-w-[min(24rem,calc(100%-1rem))] space-y-1">
-          {matStatus.warning && (
-            <div data-testid="mat-warning" role="alert" className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-amber/95 text-[#1c1300] text-xs font-medium">
-              <span className="flex-1">{matStatus.warning}</span>
-              {(matStatus.offerReset || !matStatus.fit) && (
-                <button data-testid="mat-warning-reset" className="px-2 py-0.5 rounded-lg bg-black/80 text-white font-semibold" onClick={resetMat}>Reset mat</button>
-              )}
-            </div>
-          )}
-          {matStatus.notice && (
-            <div data-testid="mat-notice" role="status" className={`px-3 py-1.5 rounded-xl text-xs glass ${matStatus.fit ? 'text-accent' : 'text-danger'}`}>{matStatus.notice}</div>
-          )}
-        </div>
-      )}
+      <HealthCard
+        open={healthOpen}
+        level={healthSummary(health)}
+        rows={health}
+        probeRef={probeRef}
+        probeInit={`${versionLabel()}\ncamera off · fps —`}
+        onProbeTap={() => engineRef.current?.resume()}
+        onAction={healthAction}
+        onClose={() => setHealthOpen(false)}
+      />
       {matDebugOpen && (
         <div className="absolute z-20 left-2 sm:left-3 top-[6.5rem] w-[min(46vw,460px)] portrait:w-auto portrait:right-2 max-h-[calc(100%-7rem)] overflow-y-auto scroll-thin">
           <MatDebugPanel
@@ -686,18 +745,15 @@ export default function App() {
         </div>
       )}
 
-      <div
-        ref={probeRef}
-        data-testid="probe"
-        className="absolute z-10 right-2 sm:right-3 top-[6.25rem] max-w-[min(20rem,calc(100%-1rem))] px-2 py-1 rounded-lg glass font-mono text-[11px] leading-snug text-ink-2 break-words whitespace-pre-line"
-        onClick={() => engineRef.current?.resume()}
-      >
-        {versionLabel()}
-        {'\n'}camera off · fps —
-      </div>
       {status === 'live' && videoSize.h > videoSize.w && (
         <div data-testid="portrait-note" className="absolute z-10 left-2 right-2 top-[9.5rem] mx-auto max-w-md px-3 py-1.5 rounded-xl glass text-xs text-ink-2">
-          Portrait camera ({videoSize.w}×{videoSize.h}). This works; a landscape view, face-on, with the whole mat in the picture gives the best results.
+          Portrait camera ({videoSize.w}×{videoSize.h}): good, you fit head to feet. Keep the whole mat in the picture (landscape works too).
+        </div>
+      )}
+      {/* phones and tablets film a standing golfer best upright */}
+      {status === 'live' && !demo && caps.mobile && videoSize.w > videoSize.h && (
+        <div data-testid="rotate-note" role="status" className="absolute z-10 left-2 right-2 top-[9.5rem] mx-auto max-w-md px-3 py-2 rounded-xl bg-amber/95 text-[#1c1300] text-sm font-medium">
+          Turn the {caps.os === 'ios' || caps.os === 'android' ? 'device' : 'camera'} upright (portrait): you fit head to feet with more detail. Landscape works, with less of you in the picture.
         </div>
       )}
 
@@ -805,7 +861,7 @@ export default function App() {
                 const h = installHint(caps, { standalone: caps.features.standalone, prompt: hasInstallPrompt() });
                 return h.kind === 'manual' ? <p data-testid="install-hint" className="mt-2 text-xs text-ink-3">{h.text}</p> : null;
               })()}
-              <button data-testid="start-pipeline" className="btn w-full mt-2" onClick={openPipeline}>
+              <button data-testid="start-pipeline" className="btn w-full mt-2" onClick={() => openPipeline()}>
                 Pipeline view (replay a diagnostics file)
               </button>
               <p data-testid="start-version" className="mt-3 text-[11px] text-ink-3 font-mono">{versionLabel()}{updateStatus ? ` · ${updateStatus}` : ''}</p>
@@ -822,6 +878,9 @@ export default function App() {
           getSwing={getSwing}
           onSave={(inp) => void saveDiagnostics(inp)}
           onClose={() => setPipelineOpen(false)}
+          initialStage={pipelineStage}
+          onMatTools={status === 'live' ? () => { setPipelineOpen(false); setMatDebugOpen(true); } : undefined}
+          onCorners={status === 'live' ? () => { setPipelineOpen(false); setEditMat(true); } : undefined}
         />
       )}
     </div>

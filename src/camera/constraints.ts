@@ -4,11 +4,16 @@
 // with only a webcam falls through to it visibly (the app reports the facing it got).
 import type { CameraChoice } from '../device/caps.ts';
 
-export type CameraRequest = { width: number; height: number; fps: number; deviceId?: string };
+/** portrait: ask for an upright stream (height > width, aspect 9:16): we film a standing person,
+ *  and pose anchors on the head, so the whole body fits with more pixels on it */
+export type CameraRequest = { width: number; height: number; fps: number; deviceId?: string; portrait?: boolean };
 
 export function cameraAttempts(camera: CameraChoice, r: CameraRequest): (MediaTrackConstraints | true)[] {
   const facing = camera === 'rear' ? 'environment' : 'user';
-  const size = { width: { ideal: r.width }, height: { ideal: r.height } };
+  const long = Math.max(r.width, r.height), short = Math.min(r.width, r.height);
+  const size = r.portrait
+    ? { width: { ideal: short }, height: { ideal: long }, aspectRatio: { ideal: 9 / 16 } }
+    : { width: { ideal: r.width }, height: { ideal: r.height } };
   const rate = { frameRate: { ideal: r.fps } };
   const out: (MediaTrackConstraints | true)[] = [];
   if (r.deviceId) out.push({ deviceId: { exact: r.deviceId }, ...size, ...rate });

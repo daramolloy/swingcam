@@ -9,8 +9,11 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { StepGate, type GateView } from '../../core/stepGate.ts';
 import type { MatStatus } from '../../engine/matController.ts';
+import { PLACEMENT_SENTENCE } from '../../core/placement.ts';
+import { PlacementDiagram } from './PlacementDiagram.tsx';
 
-export type FrameCheck = { person: boolean; fullBody: boolean; fps: number };
+/** mat: the mat is in the picture (or no-mat mode); placement: face-on or down the target line */
+export type FrameCheck = { person: boolean; fullBody: boolean; fps: number; mat?: boolean; placement?: 'face-on' | 'down-the-line' | 'unknown'; placementReason?: string };
 export type OnboardStep = 'place' | 'frame' | 'mat' | 'swing' | 'done';
 
 export const ONBOARDED_KEY = 'swingcam.onboarded.v1';
@@ -73,6 +76,8 @@ export function Onboarding({ status, error, onStart, frame, mat, shots, onLockMa
 }) {
   const [step, setStep] = useState<OnboardStep>('place');
   const [check, setCheck] = useState<FrameCheck>({ person: false, fullBody: false, fps: 0 });
+  // Next asks to confirm only if you were never seen head to feet
+  const everBody = useRef(false);
   const [confirm, setConfirm] = useState(false);
   const shots0 = useRef(shots);
   const matRef = useRef(mat);
@@ -81,8 +86,14 @@ export function Onboarding({ status, error, onStart, frame, mat, shots, onLockMa
     setConfirm(false);
     setStep(s);
   };
-  // frame check: in view head to feet (the frame rate is advice, not a gate)
-  const frameGate = useGate(step === 'frame', () => !!frame.current?.person && !!frame.current?.fullBody, () => go('mat'), () => cue?.('Frame looks good. Next, the mat.'));
+  // frame check: in view head to feet, the mat in the picture, not down the line (the frame rate
+  // is advice, not a gate)
+  const frameGate = useGate(
+    step === 'frame',
+    () => { const f = frame.current; return !!f?.person && !!f.fullBody && f.mat !== false && f.placement !== 'down-the-line'; },
+    () => go('mat'),
+    () => cue?.('Frame looks good. Next, the mat.'),
+  );
   const matGate = useGate(step === 'mat', () => !!matRef.current?.fit, () => { onLockMat(); go('swing'); }, () => cue?.('Mat found. Locking it.'));
 
   // camera live: on to the frame check
@@ -99,7 +110,8 @@ export function Onboarding({ status, error, onStart, frame, mat, shots, onLockMa
     const t = setInterval(() => {
       const f = frame.current;
       if (!f) return;
-      setCheck((c) => (c.person === f.person && c.fullBody === f.fullBody && Math.round(c.fps) === Math.round(f.fps) ? c : { ...f }));
+      if (f.person && f.fullBody) everBody.current = true;
+      setCheck((c) => (c.person === f.person && c.fullBody === f.fullBody && c.mat === f.mat && c.placement === f.placement && Math.round(c.fps) === Math.round(f.fps) ? c : { ...f }));
     }, 400);
     return () => clearInterval(t);
   }, [step, frame]);
@@ -123,7 +135,6 @@ export function Onboarding({ status, error, onStart, frame, mat, shots, onLockMa
         <section data-testid="onboarding" data-step="place" aria-labelledby="ob-title" className="enter panel w-full max-w-xl p-5 sm:p-6 max-h-full overflow-y-auto scroll-thin">
           {guided && <Progress idx={0} />}
           <div className="flex gap-5 items-center mt-3">
-            <SetupArt className="hidden sm:block shrink-0 w-36 h-28" />
             <div className="min-w-0 space-y-2">
               <h1 id="ob-title" className="text-2xl sm:text-3xl font-bold tracking-tight">
                 {guided ? <>Set up <span className="glow-text">swingcam</span></> : <>Welcome back to <span className="glow-text">swingcam</span></>}
@@ -134,9 +145,11 @@ export function Onboarding({ status, error, onStart, frame, mat, shots, onLockMa
               </p>
             </div>
           </div>
+          <PlacementDiagram className="mt-3 mx-auto w-full max-w-[22rem]" />
           {guided && (
             <ul className="mt-4 grid sm:grid-cols-2 gap-2 text-sm text-ink-2">
               <Tip>Stand side-on to the target, facing the camera.</Tip>
+              <Tip>Phone or tablet upright (portrait): you fit head to feet.</Tip>
               <Tip>Bright light lets the camera run at 60 fps.</Tip>
               <Tip>The whole mat visible, not cut off at the edge.</Tip>
               <Tip>Everything stays on this device. No account.</Tip>
@@ -171,9 +184,17 @@ export function Onboarding({ status, error, onStart, frame, mat, shots, onLockMa
         <>
           <h2 id="ob-step" className="mt-3 font-semibold text-lg">Frame check</h2>
           <p className="text-sm text-ink-2 mt-1">Stand where you will swing. The skeleton should follow you.</p>
+          {check.placement === 'down-the-line' && (
+            <div data-testid="placement-warning" role="alert" className="mt-2 rounded-xl bg-danger/15 p-2">
+              <PlacementDiagram compact className="max-w-[16rem]" />
+              <p className="text-sm font-semibold">{PLACEMENT_SENTENCE}</p>
+            </div>
+          )}
           <ul className="mt-3 space-y-1.5 text-sm">
             <Check testid="check-person" ok={check.person}>You are in view</Check>
             <Check testid="check-body" ok={check.fullBody}>Head to feet in the picture</Check>
+            {check.mat !== undefined && <Check testid="check-mat-in-view" ok={check.mat}>The mat in the picture</Check>}
+            <Check testid="check-face-on" ok={check.placement === 'face-on'}>{check.placement === 'down-the-line' ? <span className="text-danger font-medium">Not face-on: {check.placementReason}</span> : 'Face-on'}</Check>
             <Check testid="check-fps" ok={check.fps >= 24}>Camera {check.fps > 0 ? `${check.fps.toFixed(0)} fps` : 'frame rate'}</Check>
           </ul>
           <AutoNext view={frameGate.view} what="the mat" onWait={frameGate.hold} />
@@ -182,7 +203,7 @@ export function Onboarding({ status, error, onStart, frame, mat, shots, onLockMa
           ) : (
             <Buttons>
               <button className="btn" onClick={() => go('mat')}>Skip</button>
-              <button className="btn btn-primary" onClick={() => (frameGate.needsConfirm() ? setConfirm(true) : go('mat'))}>Next</button>
+              <button className="btn btn-primary" onClick={() => (frameGate.needsConfirm() && !everBody.current ? setConfirm(true) : go('mat'))}>Next</button>
             </Buttons>
           )}
         </>
@@ -291,21 +312,5 @@ function Check({ ok, testid, children }: { ok: boolean; testid: string; children
       <span className={ok ? 'text-ink' : 'text-ink-2'}>{children}</span>
       <span className="sr-only">{ok ? 'ok' : 'waiting'}</span>
     </li>
-  );
-}
-
-/** Device on a stand facing a golfer over the mat. */
-function SetupArt({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 144 112" className={className} aria-hidden="true" fill="none" strokeLinecap="round" strokeLinejoin="round">
-      <rect x="8" y="34" width="22" height="30" rx="3" stroke="var(--ink-3)" strokeWidth="2" />
-      <circle cx="19" cy="41" r="2" fill="var(--accent)" />
-      <path d="M19 64v34M10 98h18" stroke="var(--ink-3)" strokeWidth="2" />
-      <path d="M32 42l60 -14M32 48l60 48" stroke="var(--accent)" strokeOpacity="0.35" strokeWidth="1.5" strokeDasharray="3 4" />
-      <circle cx="104" cy="22" r="7" stroke="var(--ink)" strokeWidth="2" />
-      <path d="M104 29v30M104 59l-8 30M104 59l8 30M104 38l-10 18M104 38l10 18M94 56l-10 32" stroke="var(--ink)" strokeWidth="2" />
-      <path d="M70 98l70 0" stroke="#22c55e" strokeWidth="5" />
-      <circle cx="86" cy="93" r="2.5" fill="var(--ink)" />
-    </svg>
   );
 }

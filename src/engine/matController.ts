@@ -61,6 +61,9 @@ export class MatController {
   /** false in no-mat mode: no fitting, no divot */
   enabled = true;
   private searchTurn = 0;
+  /** the Reset mat result stays readable for a while: the re-fit at the next address keeps it */
+  private noticeUntil = 0;
+  private keptNotice() { return performance.now() < this.noticeUntil ? this.status.notice : ''; }
 
   configure(widthCm: number, depthCm: number, ballLineCm: number, manual: MatController['manual'], matMode: 'mat' | 'noMat' = 'mat', customMat: CustomMat | null = null, color: MatColor = this.color) {
     this.enabled = matMode === 'mat';
@@ -98,6 +101,7 @@ export class MatController {
       ? `Mat found (${st.fit.method}, ${(10 / st.fit.pxPerCm).toFixed(1)} mm per px).`
       : `Mat not found: ${st.reason}. Open Mat debug, or drag the corners.`;
     st.warning = st.fit ? '' : st.warning;
+    this.noticeUntil = performance.now() + 10_000;
     this.onChange?.(st);
     return st;
   }
@@ -127,9 +131,9 @@ export class MatController {
     } else if (auto) {
       const moved = prev ? matShiftCm(prev, auto) : 0;
       const warn = prev && moved > MOVE_WARN_CM;
-      this.status = { fit: auto, source: 'auto', warning: warn ? `Mat moved ${moved.toFixed(0)} cm since the last shot: re-fitted.` : '', notice: '', offerReset: !!warn, reason: '', fitMs: ms };
+      this.status = { fit: auto, source: 'auto', warning: warn ? `Mat moved ${moved.toFixed(0)} cm since the last shot: re-fitted.` : '', notice: this.keptNotice(), offerReset: !!warn, reason: '', fitMs: ms };
     } else {
-      this.status = { ...this.status, fit: prev, source: prev ? this.status.source : 'none', warning: `Mat not found: ${dbg.reason}.`, notice: '', offerReset: !!prev, reason: dbg.reason, fitMs: ms };
+      this.status = { ...this.status, fit: prev, source: prev ? this.status.source : 'none', warning: `Mat not found: ${dbg.reason}.`, notice: this.keptNotice(), offerReset: !!prev, reason: dbg.reason, fitMs: ms };
     }
     this.onChange?.(this.status);
     return this.status;

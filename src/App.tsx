@@ -176,7 +176,7 @@ export default function App() {
         live,
         camera: {
           fps: d?.camera.fps ?? 0, frames: d?.camera.frames ?? 0, width: d?.camera.width ?? 0, height: d?.camera.height ?? 0,
-          lastFrameAgeMs: d?.video.lastFrameAgeMs ?? null, videoState: d?.video.state ?? '', paused: !!d?.video.paused && live,
+          lastFrameAgeMs: d?.camera.lastFrameAtMs != null ? performance.now() - d.camera.lastFrameAtMs : d?.video.lastFrameAgeMs ?? null, videoState: d?.video.state ?? '', paused: !!d?.video.paused && live,
         },
         pose: { delegate: d?.pose.delegate ?? '', ms: d?.pose.ms ?? 0, frames: d?.pose.frames ?? 0, detected: d?.pose.detected ?? 0, error: d?.pose.error ?? '' },
         mat: { mode: pipelineSettings().matMode, cvReady: !!matRef.current.cv, fit: !!m.fit, source: m.source, warning: m.warning, notice: m.notice, reason: m.reason, pxPerCm: m.fit?.pxPerCm ?? null },
@@ -621,6 +621,8 @@ export default function App() {
   // the mat tools need the bottom of the picture (where the mat is) free
   const matTools = editMat || matDebugOpen;
   matToolsRef.current = matTools;
+  // a shot found while the Pipeline was open must not cover the mat when the corners or mat tools open
+  useEffect(() => { if (matTools) setSide((cur) => (cur === 'shot' ? null : cur)); }, [matTools]);
 
   return (
     <div className="fixed inset-0 bg-black text-ink overflow-hidden">

@@ -17,7 +17,7 @@ import { join } from 'node:path';
 // callouts otherwise play through the host's speakers.
 const fakecam = join(import.meta.dirname, '.cache', 'fakecam.y4m');
 const PORT = 5261;
-const DEVICES_SPEC = /v2-devices\.spec\.ts/;
+const DEVICES_SPEC = /v2-(devices|ios-camera)\.spec\.ts/;
 
 const installed = (exe: () => string) => {
   try {

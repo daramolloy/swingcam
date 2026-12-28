@@ -7,7 +7,8 @@
 // Adaptive quality (perf/quality.ts) lowers the pose input size, then the pose rate (pose on every
 // 2nd or 3rd frame; the other frames are skipped entirely) when pose cannot keep up with the camera.
 // Hidden page: pose and hooks pause (battery). A low battery (where getBattery exists) caps quality.
-import { FrameClock, type FrameSource } from '../camera/frameClock.ts';
+import { FrameClock, STALL_MS, type FrameSource } from '../camera/frameClock.ts';
+import { FpsMeter } from '../camera/fpsMeter.ts';
 import { DelegateChooser, type ChooserMode } from '../pose/delegateChooser.ts';
 import { createPose, createStubPose, type Landmark, type PoseRunner } from '../pose/pose.ts';
 import { PoseFilter } from '../pose/poseFilter.ts';
@@ -30,8 +31,10 @@ export type FrameCtx = { tS: number; landmarks: Landmark[] | null; raw?: Landmar
 export type FrameHook = (f: FrameCtx) => void;
 
 export type DebugInfo = {
-  camera: { width: number; height: number; fps: number; frames: number; settingsFps: number; facing: string; attempts: number; label: string; sourceFps: number };
-  pose: { frames: number; detected: number; delegate: string; ms: number; warmupMs: number; gpuMs: number | null; cpuMs: number | null; summary: string };
+  /** frames: frames handed to pose and the swing buffer (process()); consumedFps and lastFrameAtMs over those same frames */
+  camera: { width: number; height: number; fps: number; frames: number; settingsFps: number; facing: string; attempts: number; label: string; sourceFps: number; consumedFps: number; lastFrameAtMs: number | null };
+  /** error: the last pose failure (model load, delegate init, a detect call), '' while pose works; failures: detect calls that threw */
+  pose: { frames: number; detected: number; delegate: string; ms: number; warmupMs: number; gpuMs: number | null; cpuMs: number | null; summary: string; error: string; failures: number };
   video: { state: string; source: FrameSource; paused: boolean; readyState: number; frames: number; lastFrameAgeMs: number | null; rvfc: boolean };
   version: string;
   errors: string[];
@@ -73,6 +76,12 @@ export class Engine {
   private frameNo = 0;
   /** decoded-frame counter at the last watchdog tick, for the camera's own delivery rate */
   private decoded = { n: -1, t: 0 };
+  /** consecutive detect calls that threw */
+  private detectFails = 0;
+  /** rate of the frames process() actually takes (what pose and the swing buffer see) */
+  private consumed = new FpsMeter(1);
+  /** tiny canvas for the timer source's pixel check (a frame is new when the picture changed) */
+  private keyCanvas: HTMLCanvasElement | null = null;
   /** camera delivery rate (fps), independent of how fast frames are processed */
   sourceFps = 0;
   /** Replaces pose detection (tests); returns landmarks for the current frame. */
@@ -90,8 +99,8 @@ export class Engine {
     this.quality = new AdaptiveQuality({ start: this.profile?.startLevel ?? 0 });
     const c = device?.caps;
     this.debug = {
-      camera: { width: 0, height: 0, fps: 0, frames: 0, settingsFps: 0, facing: '', attempts: 0, label: '', sourceFps: 0 },
-      pose: { frames: 0, detected: 0, delegate: '', ms: 0, warmupMs: 0, gpuMs: null, cpuMs: null, summary: '' },
+      camera: { width: 0, height: 0, fps: 0, frames: 0, settingsFps: 0, facing: '', attempts: 0, label: '', sourceFps: 0, consumedFps: 0, lastFrameAtMs: null },
+      pose: { frames: 0, detected: 0, delegate: '', ms: 0, warmupMs: 0, gpuMs: null, cpuMs: null, summary: '', error: '', failures: 0 },
       video: { state: 'no frames yet', source: 'rvfc', paused: true, readyState: 0, frames: 0, lastFrameAgeMs: null, rvfc: false },
       version: APP_VERSION.sha,
       errors: [],
@@ -124,7 +133,13 @@ export class Engine {
     const prefer = forced === 'auto' ? (this.profile?.delegate ?? 'GPU') : forced;
     this.adaptive = !this.stepFps && new URLSearchParams(location.search).get('quality') !== 'off';
     this.debug.quality.adaptive = this.adaptive;
-    this.pose = new URLSearchParams(location.search).has('posestub') ? createStubPose(prefer, this.quality.current.inputMax) : await createPose(prefer, mode, this.quality.current.inputMax);
+    try {
+      this.pose = new URLSearchParams(location.search).has('posestub') ? createStubPose(prefer, this.quality.current.inputMax) : await createPose(prefer, mode, this.quality.current.inputMax);
+    } catch (e) {
+      this.debug.pose.error = e instanceof Error ? e.message : String(e);
+      throw e;
+    }
+    if (this.pose.initError) this.debug.pose.error = `${this.pose.initError}; using CPU`;
     this.watchBattery();
     this.chooser = new DelegateChooser(forced, this.pose.delegate);
     this.debug.pose.delegate = this.pose.delegate + ' ' + mode;
@@ -156,6 +171,8 @@ export class Engine {
     }
     if (n > 0) this.decoded = { n, t: now };
     d.camera.sourceFps = this.sourceFps;
+    const lastAt = d.camera.lastFrameAtMs;
+    d.camera.consumedFps = lastAt !== null && now - lastAt <= STALL_MS ? this.consumed.fps : 0;
     const state = this.stepFps ? 'ok' : c.state(now, v.paused);
     const rvfc = 'requestVideoFrameCallback' in v;
     const age = c.lastFrameAgeMs(now);
@@ -289,8 +306,31 @@ export class Engine {
         if (gen === this.loopGen) this.frame(gen, now, meta.mediaTime, meta.captureTime);
       });
     } else requestAnimationFrame((now) => {
-      if (gen === this.loopGen) this.frame(gen, now, this.clock!.source === 'timer' ? this.clock!.timerKey(now) : frameKey(v));
+      if (gen === this.loopGen) this.frame(gen, now, this.clock!.source === 'timer' ? this.timerKey(v, now) : frameKey(v));
     });
+  }
+
+  /**
+   * Frame key in timer mode: a hash of a tiny downscaled copy of the picture, so every rAF tick
+   * with data counts as a frame only when the picture changed (no reliable frame signal on iOS).
+   * Without data, or if reading pixels fails, the plain 30 Hz slot.
+   */
+  private timerKey(v: HTMLVideoElement, now: number): number {
+    if (v.readyState < 2) return this.clock!.timerKey(now);
+    try {
+      const c = (this.keyCanvas ??= document.createElement('canvas'));
+      c.width = 32;
+      c.height = 18;
+      const g = c.getContext('2d', { willReadFrequently: true })!;
+      g.drawImage(v, 0, 0, 32, 18);
+      const px = g.getImageData(0, 0, 32, 18).data;
+      let h = 0x811c9dc5;
+      for (let i = 0; i < px.length; i++) if ((i & 3) !== 3) h = Math.imul(h ^ px[i], 0x01000193);
+      return h >>> 0;
+    } catch (e) {
+      this.error(e);
+      return this.clock!.timerKey(now);
+    }
   }
 
   private frame(gen: number, nowMs: number, mediaTime: number, captureTime?: number) {
@@ -311,6 +351,9 @@ export class Engine {
     if (!w || !h || !this.pose) return;
     const d = this.debug;
     d.camera.frames++;
+    const at = performance.now();
+    d.camera.lastFrameAtMs = at;
+    this.consumed.tick(at);
     d.camera.width = w;
     d.camera.height = h;
     if (this.paused) return;
@@ -320,7 +363,23 @@ export class Engine {
     let lms: Landmark[] | null;
     if (this.poseOverride) lms = this.poseOverride(video);
     else {
-      const r = this.pose.detect(video, nowMs);
+      let r;
+      try {
+        r = this.pose.detect(video, nowMs);
+        this.detectFails = 0;
+      } catch (e) {
+        // keep the frame loop and the swing buffer going; say why pose has nothing
+        const m = e instanceof Error ? e.message : String(e);
+        d.pose.failures++;
+        d.pose.error = `${this.pose.delegate} detect failed: ${m}`;
+        this.error(e);
+        // a GPU delegate that keeps failing (seen on WebKit): the CPU (WASM) delegate instead
+        if (++this.detectFails === 3 && this.pose.delegate === 'GPU') {
+          d.pose.error += '; switching to CPU';
+          this.switchDelegate('CPU');
+        }
+        r = { landmarks: null, ms: 0 };
+      }
       lms = r.landmarks;
       const ch = this.chooser!;
       const to = ch.record(r.ms);

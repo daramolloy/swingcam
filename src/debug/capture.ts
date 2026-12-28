@@ -37,12 +37,14 @@ function cameraPart(c: Ctx, frame: Img | null): PipelineInput['camera'] {
     frameSource: d.video.source,
     trackSettings: (c.track?.getSettings() as Record<string, unknown> | undefined) ?? null,
     frame,
+    consumed: { frames: d.camera.frames, fps: d.camera.consumedFps, lastFrameAgeMs: d.camera.lastFrameAtMs === null ? null : performance.now() - d.camera.lastFrameAtMs },
+    lastError: d.errors[d.errors.length - 1] ?? '',
   };
 }
 
 function posePart(c: Ctx, landmarks: Landmark[] | null, image: Img | null): PipelineInput['pose'] {
   const p = c.engine.debug.pose;
-  return { landmarks, image, delegate: p.delegate, steadyMs: p.ms, warmupMs: p.warmupMs, summary: p.summary, frames: p.frames, detected: p.detected };
+  return { landmarks, image, delegate: p.delegate, steadyMs: p.ms, warmupMs: p.warmupMs, summary: p.summary, frames: p.frames, detected: p.detected, error: p.error, failures: p.failures };
 }
 
 /** Stages 3, 4 and 6-9 from a captured shot. Ring frames: all within 0.15 s of impact (the speed
@@ -90,6 +92,7 @@ export function swingInput(c: Ctx & { shot: Shot }): PipelineInput {
   const cam = cameraPart(c, img);
   cam.fps = cap.fps || cam.fps;
   cam.lastFrameAgeMs = null;
+  if (cam.consumed) cam.consumed = { ...cam.consumed, fps: cap.fps || cam.consumed.fps, lastFrameAgeMs: null };
   return {
     source: 'swing',
     label: `Last swing · shot ${c.shot.n}`,

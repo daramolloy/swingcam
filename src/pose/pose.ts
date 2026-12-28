@@ -7,6 +7,8 @@ export type PoseFrame = { landmarks: Landmark[] | null; ms: number };
 
 export type PoseRunner = {
   delegate: 'GPU' | 'CPU';
+  /** why the preferred delegate was not used (its init error), '' when it was */
+  initError?: string;
   /** long side of the image handed to the landmarker (adaptive quality) */
   setMaxSide(px: number): void;
   detect(source: HTMLVideoElement | HTMLCanvasElement | ImageBitmap, timestampMs: number): PoseFrame;
@@ -66,11 +68,19 @@ export async function createPose(prefer: 'GPU' | 'CPU' = 'GPU', mode: 'VIDEO' | 
     });
   let delegate: 'GPU' | 'CPU' = prefer;
   let lm: PoseLandmarker;
+  let initError = '';
   try {
     lm = await make(prefer);
-  } catch {
+  } catch (e) {
+    if (prefer === 'CPU') throw new Error(`pose model failed to load (CPU): ${errText(e)}`);
+    // the GPU delegate fails on some WebKit builds: the CPU (WASM) delegate instead
+    initError = `${prefer} delegate failed: ${errText(e)}`;
     delegate = 'CPU';
-    lm = await make('CPU');
+    try {
+      lm = await make('CPU');
+    } catch (e2) {
+      throw new Error(`pose model failed to load: ${initError}; CPU: ${errText(e2)}`);
+    }
   }
   let lastTs = -1;
   let canvas: HTMLCanvasElement | null = null;
@@ -90,6 +100,7 @@ export async function createPose(prefer: 'GPU' | 'CPU' = 'GPU', mode: 'VIDEO' | 
   };
   return {
     delegate,
+    initError,
     setMaxSide(px) {
       maxSide = px;
     },
@@ -111,4 +122,8 @@ export async function createPose(prefer: 'GPU' | 'CPU' = 'GPU', mode: 'VIDEO' | 
       lm.close();
     },
   };
+}
+
+function errText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
 }

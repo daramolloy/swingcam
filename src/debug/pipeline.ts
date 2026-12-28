@@ -46,6 +46,10 @@ export type PipelineInput = {
     frameSource: string;
     trackSettings: Record<string, unknown> | null;
     frame: Img | null;
+    /** the frames pose and the swing buffer actually took (absent in older diagnostics files) */
+    consumed?: { frames: number; fps: number; lastFrameAgeMs: number | null };
+    /** the engine's last error ('' none; absent in older files) */
+    lastError?: string;
   };
   pose: {
     landmarks: Landmark[] | null;
@@ -56,6 +60,9 @@ export type PipelineInput = {
     summary: string;
     frames: number;
     detected: number;
+    /** the last pose failure: model load, delegate init, detect ('' none; absent in older files) */
+    error?: string;
+    failures?: number;
   };
   swing: { trace: TracePoint[]; events: { type: string; t: number }[]; timing: SwingTiming | null; state: string };
   ring: {
@@ -117,7 +124,24 @@ function cameraStage(inp: PipelineInput): Stage<CameraData> {
   let status: Status = 'green';
   let reason = `${c.width}×${c.height} at ${f1(c.fps)} fps`;
   const ageS = c.lastFrameAgeMs === null ? null : c.lastFrameAgeMs / 1000;
-  if (c.frames === 0 && !c.frame) [status, reason] = ['red', 'no camera frames received'];
+  const err = c.lastError ? ` · last error: ${c.lastError}` : '';
+  const k = c.consumed;
+  if (k) {
+    // judged on the frames pose and the swing buffer actually took, not the frame clock's view
+    const fps = c.clip ? c.fps : k.fps;
+    const age = k.lastFrameAgeMs;
+    const nums = `${k.frames} frames · ${f1(fps)} fps · last ${age === null ? '—' : age < 10_000 ? `${f0(age)} ms` : `${f0(age / 1000)} s`} ago`;
+    const stale = inp.source === 'live' && !c.clip && (age === null || age > 3000);
+    reason = `${c.width}×${c.height} · ${nums}`;
+    if (k.frames === 0 && !c.frame) [status, reason] = ['red', `no camera frames reached pose (${c.frameSource})${err}`];
+    else if (stale && c.paused) [status, reason] = ['red', `video paused (tap the probe to resume) · ${nums}${err}`];
+    else if (stale) [status, reason] = ['red', `frames stopped reaching pose: ${nums} (${c.frameSource}, video ${c.paused ? 'paused' : 'playing'}, readyState ${c.readyState})${err}`];
+    else if (fps < 25) [status, reason] = ['amber', `${f1(fps)} fps: below 25, swing timing is coarse · ${nums}`];
+    else if (!c.clip && c.askedFps >= 60 && fps < 50) [status, reason] = ['amber', `${f0(fps)} of ${c.askedFps} fps: more light lets the camera run at 60 · ${nums}`];
+    else if (c.frame && stats.meanLuma < 60) [status, reason] = ['amber', `dark picture (mean ${f0(stats.meanLuma)}/255): add light`];
+    else if (c.frame && stats.clipPct > 5) [status, reason] = ['amber', `${f0(stats.clipPct)}% of the picture is blown out`];
+    else if (err) reason += err;
+  } else if (c.frames === 0 && !c.frame) [status, reason] = ['red', 'no camera frames received'];
   else if (c.paused && !c.clip && inp.source === 'live') [status, reason] = ['red', 'video paused (tap the probe to resume)'];
   else if (inp.source === 'live' && ageS !== null && ageS > 3) [status, reason] = ['red', `no frames for ${f0(ageS)} s`];
   else if (inp.source === 'live' && c.state !== 'ok' && !c.clip) [status, reason] = ['red', c.state];
@@ -129,14 +153,24 @@ function cameraStage(inp: PipelineInput): Stage<CameraData> {
   const metrics: Metric[] = [
     { label: 'Resolution', value: `${c.width}×${c.height}` },
     { label: 'Frame rate', value: `${f1(c.fps)} fps (asked ${c.askedFps || '?'})` },
-    { label: 'Frames received', value: String(c.frames) },
-    { label: 'Last frame', value: c.lastFrameAgeMs === null ? '—' : `${f0(c.lastFrameAgeMs)} ms ago` },
+    ...(k
+      ? [
+          { label: 'Frames to pose', value: String(k.frames) },
+          { label: 'Pose frame rate', value: `${f1(k.fps)} fps` },
+          { label: 'Last frame to pose', value: k.lastFrameAgeMs === null ? '—' : `${f0(k.lastFrameAgeMs)} ms ago` },
+          { label: 'Frame clock', value: `${c.frames} frames · last ${c.lastFrameAgeMs === null ? '—' : `${f0(c.lastFrameAgeMs)} ms ago`} · ${c.state}` },
+        ]
+      : [
+          { label: 'Frames received', value: String(c.frames) },
+          { label: 'Last frame', value: c.lastFrameAgeMs === null ? '—' : `${f0(c.lastFrameAgeMs)} ms ago` },
+        ]),
     { label: 'Video', value: `${c.paused ? 'paused' : 'playing'} · readyState ${c.readyState}` },
     { label: 'Frame callback', value: `${c.rvfc ? 'rVFC' : 'no rVFC'} · ${c.frameSource}` },
     { label: 'Brightness', value: c.frame ? `${f0(stats.meanLuma)}/255 · ${f1(stats.darkPct)}% black · ${f1(stats.clipPct)}% blown` : '—' },
   ];
   for (const k of ['exposureMode', 'exposureTime', 'iso', 'whiteBalanceMode', 'frameRate', 'facingMode'])
     if (ts[k] !== undefined) metrics.push({ label: k, value: String(ts[k]) });
+  if (c.lastError) metrics.push({ label: 'Last error', value: c.lastError });
   return { id: 'camera', n: 1, title: STAGE_TITLES.camera, status, reason, metrics, data: { frame: c.frame, ...stats } };
 }
 
@@ -154,6 +188,10 @@ function poseStage(inp: PipelineInput): Stage<PoseData> {
     { label: 'Pose time', value: p.steadyMs ? `${f0(p.steadyMs)} ms steady · ${f0(p.warmupMs)} ms warm-up` : '—' },
     { label: 'Frames with a person', value: p.frames ? `${p.detected} of ${p.frames} (${f0((100 * p.detected) / p.frames)}%)` : '—' },
   ];
+  if (p.error) metrics.push({ label: 'Pose error', value: `${p.error}${p.failures ? ` (${p.failures} failed calls)` : ''}` });
+  // pose itself failing (model load, delegate init, every detect call): say so with the error text
+  if (p.error && !lm && (p.frames === 0 || p.detected === 0 || (p.failures ?? 0) > 0))
+    return { id: 'pose', n: 2, title: STAGE_TITLES.pose, status: 'red', reason: `pose failed: ${p.error}`, metrics, data: { image: p.image, landmarks: null, low: [] } };
   if (!lm && !p.image) return { id: 'pose', n: 2, title: STAGE_TITLES.pose, status: 'idle', reason: 'no pose data in this snapshot', metrics, data: { image: null, landmarks: null, low: [] } };
   if (!lm) return { id: 'pose', n: 2, title: STAGE_TITLES.pose, status: 'red', reason: 'no person found in the frame', metrics, data: { image: p.image, landmarks: null, low: [] } };
   const vis = KEYPOINTS.map(([i, name]) => ({ name, v: lm[i]?.visibility ?? 0 }));
@@ -164,6 +202,7 @@ function poseStage(inp: PipelineInput): Stage<PoseData> {
   let status: Status = 'green';
   let reason = `person found, ${vis.length - low.length} of ${vis.length} key points confident`;
   if (mean < 0.6) [status, reason] = ['amber', `low confidence (${f0(100 * mean)}%): ${low.join(', ') || 'all points'}`];
+  else if (p.error) [status, reason] = ['amber', `person found; ${p.error}`];
   else if (!inp.camera.clip && inp.camera.fps > 0 && p.steadyMs > 1000 / Math.max(inp.camera.fps, 15) + 5) [status, reason] = ['amber', `pose ${f0(p.steadyMs)} ms per frame: slower than the camera, frames are skipped`];
   return { id: 'pose', n: 2, title: STAGE_TITLES.pose, status, reason, metrics, data: { image: p.image, landmarks: lm, low } };
 }

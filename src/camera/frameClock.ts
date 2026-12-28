@@ -91,6 +91,8 @@ export class FrameClock {
    * key keeps moving (frames are decoded but the callback never fires). Also returns true when
    * polling should give way to the timer: nothing has moved for TIMER_AFTER_MS although the
    * video reports it is playing with data (the timer then processes whatever the element shows).
+   * And from rVFC straight to the timer when rVFC is silent for TIMER_AFTER_MS, the frame key
+   * does not move, and the video plays with data (iOS MediaStream after the first frame).
    */
   watchdog(nowMs: number, currentTime: number, video: { playing: boolean } = { playing: false }): boolean {
     if (this.wdStartMs < 0) this.wdStartMs = nowMs;
@@ -113,6 +115,14 @@ export class FrameClock {
     const moving = this.wdChangedMs >= 0 && nowMs - this.wdChangedMs < STALL_MS;
     if (since > STALL_MS && moving) {
       this.source = 'currentTime';
+      return true;
+    }
+    // iOS WebKit with a camera MediaStream: rVFC can deliver one frame and then go silent while
+    // neither the decoded-frame counter nor currentTime moves, so polling would see nothing
+    // either. The video plays with data: go straight to the timer (the engine checks pixels).
+    const quiet = Math.max(last, this.wdStartMs);
+    if (video.playing && !moving && nowMs - quiet >= TIMER_AFTER_MS) {
+      this.source = 'timer';
       return true;
     }
     return false;

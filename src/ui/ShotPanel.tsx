@@ -15,13 +15,15 @@ import { shotReadout, type Labelled } from '../core/provenance.ts';
 
 const SOURCE: Record<string, string> = { clubhead: 'clubhead track', wrist: 'wrist speed', default: 'default (no speed seen)' };
 
-export function ShotPanel({ shot, previous, units, onClose, onCalibrate, confidence }: {
+export function ShotPanel({ shot, previous, units, onClose, onCalibrate, confidence, onNotASwing }: {
   shot: Shot;
   confidence?: Confidence;
   previous: Flight[];
   units: 'yards' | 'metres';
   onClose: () => void;
   onCalibrate: (carryM: number) => void;
+  /** drop this shot from history and wait for the next address */
+  onNotASwing?: () => void;
 }) {
   const [tab, setTab] = useState<'flight' | 'replay'>('flight');
   const [cal, setCal] = useState('');
@@ -42,6 +44,7 @@ export function ShotPanel({ shot, previous, units, onClose, onCalibrate, confide
         <div className="inline-flex rounded-xl p-0.5 bg-white/5" role="group" aria-label="View">
           <button className="chip min-h-8" aria-pressed={tab === 'flight'} onClick={() => setTab('flight')}>Flight</button>
           <button className="chip min-h-8" aria-pressed={tab === 'replay'} onClick={() => setTab('replay')}>Replay</button>
+          {onNotASwing && <button data-testid="not-a-swing-panel" className="chip min-h-8" onClick={onNotASwing}>Not a swing</button>}
         </div>
       }
     >

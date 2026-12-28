@@ -3,6 +3,7 @@
 // the only way out is the `onShot` callback, once per swing.
 import { FrameRing } from '../core/ringBuffer.ts';
 import { SwingStateMachine, type SwingEvent, type SwingState, type SwingTiming } from '../core/swingState.ts';
+import { PHASE_COLOR, ShotFlow, type Phase } from '../core/shotFlow.ts';
 import type { Engine, FrameCtx } from './engine.ts';
 import { LandmarkLog } from '../diag/sessionRecorder.ts';
 
@@ -40,23 +41,6 @@ export const TRACE_SECONDS = 6;
 const TRACE_N = TRACE_SECONDS * 60 + 1;
 const STATES: SwingState[] = ['IDLE', 'ADDRESS', 'BACKSWING', 'DOWNSWING', 'FOLLOW_THROUGH', 'PROCESS'];
 
-const BADGE: Record<SwingState, string> = {
-  IDLE: 'READY',
-  ADDRESS: 'ADDRESS',
-  BACKSWING: 'SWING',
-  DOWNSWING: 'SWING',
-  FOLLOW_THROUGH: 'SWING',
-  PROCESS: 'PROCESSING',
-};
-const BADGE_COLOR: Record<SwingState, string> = {
-  IDLE: 'rgba(255,255,255,0.15)',
-  ADDRESS: 'rgba(16,185,129,0.85)',
-  BACKSWING: 'rgba(245,158,11,0.9)',
-  DOWNSWING: 'rgba(245,158,11,0.9)',
-  FOLLOW_THROUGH: 'rgba(245,158,11,0.9)',
-  PROCESS: 'rgba(59,130,246,0.9)',
-};
-
 export type SessionHooks = {
   onShot: (c: ShotCapture) => void;
   onAddress?: (still: Still) => void;
@@ -72,7 +56,11 @@ export class SwingSession {
   private grab: HTMLCanvasElement = document.createElement('canvas');
   private before: Still | null = null;
   private address: Still | null = null;
-  private lastState: SwingState | null = null;
+  private lastPhase: Phase | null = null;
+  private lastWaiting = '';
+  private lastT = 0;
+  /** READY / ADDRESS / SWING / RESULT on the badge, with what it waits for */
+  readonly flow = new ShotFlow();
   private hooks: SessionHooks;
   private engine: Engine;
   events: SwingEvent[] = [];
@@ -181,12 +169,32 @@ export class SwingSession {
       this.trCount = Math.min(this.trCount + 1, TRACE_N);
     }
     for (const e of evs) this.handle(e, f);
-    this.engine.debug.state = st;
-    if (st !== this.lastState) {
-      this.lastState = st;
-      const b = this.engine.dom.badge;
-      b.textContent = BADGE[st];
-      b.style.background = BADGE_COLOR[st];
+    this.lastT = f.tS;
+    this.flow.update(f.tS, this.machine, evs);
+    this.engine.debug.state = this.machine.state;
+    this.showFlow();
+  }
+
+  /** The golfer says the last shot was not a swing: READY at once, re-arm on the next address. */
+  notASwing() {
+    this.flow.notASwing(this.lastT, this.machine);
+    this.showFlow();
+  }
+
+  private showFlow() {
+    const { phase, waiting } = this.flow;
+    this.engine.debug.flow = { phase, waiting };
+    const { badge, hint } = this.engine.dom;
+    if (phase !== this.lastPhase) {
+      this.lastPhase = phase;
+      badge.textContent = phase;
+      badge.style.background = PHASE_COLOR[phase];
+      badge.dataset.phase = phase;
+    }
+    if (waiting !== this.lastWaiting) {
+      this.lastWaiting = waiting;
+      badge.title = waiting;
+      if (hint) hint.textContent = waiting;
     }
   }
 

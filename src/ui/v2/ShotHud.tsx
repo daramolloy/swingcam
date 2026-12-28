@@ -5,7 +5,7 @@ import { badgeFor, type Confidence } from '../../core/quality.ts';
 import type { Shot } from '../../engine/shotPipeline.ts';
 import { ConfidenceBar, Metric } from './Badges.tsx';
 
-export function ShotHud({ shot, units, confidence, onOpen }: { shot: Shot; units: 'yards' | 'metres'; confidence: Confidence; onOpen: () => void }) {
+export function ShotHud({ shot, units, confidence, onOpen, onNotASwing }: { shot: Shot; units: 'yards' | 'metres'; confidence: Confidence; onOpen: () => void; onNotASwing?: () => void }) {
   const f = shot.model.flight, l = shot.model.launch, d = shot.divot;
   const ctx = { divotFound: !!d?.found, speedSource: shot.model.speedSource };
   const u = units === 'yards' ? 'yd' : 'm';
@@ -33,6 +33,7 @@ export function ShotHud({ shot, units, confidence, onOpen }: { shot: Shot; units
       </div>
       <div className="mt-3 flex items-center gap-3">
         <div className="flex-1 min-w-0"><ConfidenceBar c={confidence} /></div>
+        {onNotASwing && <button data-testid="not-a-swing" className="btn" onClick={onNotASwing} title="Drop this shot from history and wait for the next address">Not a swing</button>}
         <button className="btn" onClick={onOpen}>Shot details</button>
       </div>
     </div>

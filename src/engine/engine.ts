@@ -24,6 +24,8 @@ export type EngineDom = {
   overlay: HTMLCanvasElement;
   probe: HTMLElement;
   badge: HTMLElement;
+  /** one line under the badge: what the app is waiting for (optional) */
+  hint?: HTMLElement;
 };
 
 /** landmarks: after the pose filter; raw: straight from the landmarker (the session recorder keeps these) */
@@ -39,6 +41,8 @@ export type DebugInfo = {
   version: string;
   errors: string[];
   state: string;
+  /** the badge: READY / ADDRESS / SWING / RESULT and what it waits for */
+  flow?: { phase: string; waiting: string };
   device: { os: string; browser: string; engine: string; mobile: boolean; features: object; profile: Profile | null } | null;
   quality: { adaptive: boolean; level: number; inputMax: number; stride: number; meanMs: number; budgetMs: number; changes: number; floor: number };
   memory: { ringSlots: number; ringFps: number; replaySeconds: number };

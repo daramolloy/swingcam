@@ -16,7 +16,7 @@ import type { SessionData } from './engine/analyze.ts';
 import { SwingSession, type ShotCapture } from './engine/session.ts';
 import type { Landmark } from './pose/pose.ts';
 import { saveDrillRun } from './store/drills.ts';
-import { addShot } from './store/history.ts';
+import { addShot, deleteShot } from './store/history.ts';
 import { deleteAllData } from './store/wipe.ts';
 import { loadSettings, saveSettings, type Settings } from './store/settings.ts';
 import { MatEditor } from './ui/MatEditor.tsx';
@@ -56,12 +56,18 @@ export default function App() {
   const overlayRef = useRef<HTMLCanvasElement>(null);
   const probeRef = useRef<HTMLDivElement>(null);
   const badgeRef = useRef<HTMLDivElement>(null);
+  const hintRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<Engine | null>(null);
   const sessionRef = useRef<SwingSession | null>(null);
   const matRef = useRef<MatController>(new MatController());
   const lastSessionRef = useRef<{ data: SessionData; summary: Summary } | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const shotsRef = useRef(0);
+  // "Not a swing": the history key of each saved shot (or a pending discard while it is being
+  // saved) and the drill run before the shot counted
+  const shotKeysRef = useRef(new Map<number, IDBValidKey>());
+  const discardRef = useRef(new Set<number>());
+  const drillUndoRef = useRef<{ n: number; run: DrillRun } | null>(null);
   // written by the frame loop, read by the setup guide on a timer (no per-frame React)
   const frameCheckRef = useRef<FrameCheck>({ person: false, fullBody: false, fps: 0 });
   const [settings, setSettingsState] = useState<Settings>(loadSettings);
@@ -274,6 +280,7 @@ export default function App() {
       const ds: DrillShot = { lowPointCm: d?.found ? d.lowPointCm! : null, tempo: s.tempo, shape: l.shape, swayHeadCm: s.swayHeadCm, carryM: f.carryM };
       const cur = drillRef.current;
       if (cur && !cur.run.done) {
+        drillUndoRef.current = { n: s.n, run: cur.run };
         const run = drillStep(cur.run, ds);
         drillRef.current = { run, saved: cur.saved };
         if (run.done && !cur.saved) {
@@ -290,9 +297,38 @@ export default function App() {
         strike: l.strike, speedSource: s.model.speedSource,
         shape: l.shape, swayHeadCm: s.swayHeadCm, confidence: conf.score,
       })
+        .then((key) => {
+          if (discardRef.current.delete(s.n)) return deleteShot(key);
+          shotKeysRef.current.set(s.n, key);
+        })
         .then(() => setSaved((n) => n + 1))
         .catch((e) => console.warn('history', e));
     }, 0);
+  }
+
+  /** "Not a swing" on the result: drop the shot from history (and the drill), back to READY. */
+  function notASwing() {
+    const cur = shot;
+    sessionRef.current?.notASwing();
+    if (cur) {
+      const key = shotKeysRef.current.get(cur.n);
+      shotKeysRef.current.delete(cur.n);
+      if (key !== undefined) deleteShot(key).then(() => setSaved((n) => n + 1)).catch((e) => console.warn('history', e));
+      else if (!demoRef.current) discardRef.current.add(cur.n); // still being saved: delete it when it lands
+      const undo = drillUndoRef.current, d = drillRef.current;
+      if (undo && undo.n === cur.n && d && !d.saved) {
+        drillRef.current = { run: undo.run, saved: false };
+        setDrill(undo.run);
+      }
+      drillUndoRef.current = null;
+    }
+    lastSessionRef.current = null;
+    setShot(null);
+    setConfidence(null);
+    setShowShot(false);
+    setBig(null);
+    setSide((s) => (s === 'shot' ? null : s));
+    speakerRef.current?.say('Shot discarded. Address the ball when ready.', true);
   }
 
   async function start(asDemo = false) {
@@ -338,7 +374,7 @@ export default function App() {
       setMirror(info.facing !== 'environment');
       setCameraNote(info.note);
       setVideoSize({ w: info.width, h: info.height });
-      const eng = new Engine({ video: videoRef.current!, overlay: overlayRef.current!, probe: probeRef.current!, badge: badgeRef.current! }, { caps, profile });
+      const eng = new Engine({ video: videoRef.current!, overlay: overlayRef.current!, probe: probeRef.current!, badge: badgeRef.current!, hint: hintRef.current ?? undefined }, { caps, profile });
       eng.settingsFps = info.settingsFps;
       Object.assign(eng.debug.camera, { facing: info.facing, attempts: info.attempts, label: info.label });
       if (clip) eng.stepFps = info.settingsFps;
@@ -538,6 +574,8 @@ export default function App() {
           <div ref={badgeRef} data-testid="badge" role="status" aria-live="polite" className="px-2.5 h-7 inline-flex items-center rounded-full bg-white/15 backdrop-blur font-mono text-xs font-semibold tracking-wider shrink-0">
             READY
           </div>
+          {/* what the badge is waiting for, in words (written by the session, no React per frame) */}
+          <div ref={hintRef} data-testid="state-hint" className={`absolute left-2 sm:left-3 top-full -mt-1 max-w-[min(22rem,calc(100%-1rem))] px-2 py-0.5 rounded-md bg-bg/70 text-[11px] text-ink-2 truncate pointer-events-none empty:hidden ${status === 'live' ? '' : 'hidden'}`} />
           {status === 'live' && (
             <div className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar">
               <button data-testid="mat-button" className="chip shrink-0" aria-pressed={editMat} onClick={() => setEditMat(!editMat)}>
@@ -665,16 +703,16 @@ export default function App() {
           {cameraNote}
         </div>
       )}
-      {big && <BigResults shot={big} units={units} onClose={() => setBig(null)} />}
+      {big && <BigResults shot={big} units={units} onClose={() => setBig(null)} onNotASwing={notASwing} />}
 
       {drill && <DrillHud run={drill} onEnd={endDrill} />}
 
       {shot && confidence && !(showGuide && side === null) && !matTools && (
-        <ShotHud shot={shot} units={units} confidence={confidence} onOpen={() => { setShowShot(true); setSide('shot'); }} />
+        <ShotHud shot={shot} units={units} confidence={confidence} onOpen={() => { setShowShot(true); setSide('shot'); }} onNotASwing={notASwing} />
       )}
 
       {side === 'shot' && shot && showShot && (
-        <ShotPanel shot={shot} previous={history} units={units} confidence={confidence ?? undefined} onClose={() => { setShowShot(false); setSide(null); }} onCalibrate={calibrate} />
+        <ShotPanel shot={shot} previous={history} units={units} confidence={confidence ?? undefined} onClose={() => { setShowShot(false); setSide(null); }} onCalibrate={calibrate} onNotASwing={notASwing} />
       )}
       {side === 'history' && <HistoryView units={units} refresh={saved} onClose={() => setSide(null)} />}
       {side === 'settings' && (

@@ -60,6 +60,8 @@ function tx<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T
 export const addShot = (r: ShotRecord) => tx('readwrite', (s) => s.add(r)) as Promise<IDBValidKey>;
 export const allShots = () => tx<ShotRecord[]>('readonly', (s) => s.getAll() as IDBRequest<ShotRecord[]>);
 export const clearShots = () => tx('readwrite', (s) => s.clear());
+/** Drop one shot ("Not a swing" on the result). */
+export const deleteShot = (id: IDBValidKey) => tx('readwrite', (s) => s.delete(id));
 
 export type ClubStats = { club: ClubId; n: number; avgCarryM: number; avgOfflineM: number; sdOfflineM: number; avgTempo: number };
 

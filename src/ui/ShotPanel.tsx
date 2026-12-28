@@ -7,13 +7,17 @@ import type { Shot } from '../engine/shotPipeline.ts';
 import { DivotView } from './DivotView.tsx';
 import { dist, mph, offline, signed } from './format.ts';
 import { Range3D } from './Range3D.tsx';
-import { shotConfidence, shotReadout, type Labelled } from '../core/provenance.ts';
 import { ReplayView } from './ReplayView.tsx';
+import { badgeFor, type Badge, type Confidence, type MetricKey } from '../core/quality.ts';
+import { ConfidenceBar, MetricBadge } from './v2/Badges.tsx';
+import { Sheet } from './v2/Sheet.tsx';
+import { shotReadout, type Labelled } from '../core/provenance.ts';
 
 const SOURCE: Record<string, string> = { clubhead: 'clubhead track', wrist: 'wrist speed', default: 'default (no speed seen)' };
 
-export function ShotPanel({ shot, previous, units, onClose, onCalibrate }: {
+export function ShotPanel({ shot, previous, units, onClose, onCalibrate, confidence }: {
   shot: Shot;
+  confidence?: Confidence;
   previous: Flight[];
   units: 'yards' | 'metres';
   onClose: () => void;
@@ -24,45 +28,50 @@ export function ShotPanel({ shot, previous, units, onClose, onCalibrate }: {
   const m = shot.model;
   const f = m.flight;
   const d = shot.divot;
+  const ctx = { divotFound: !!d?.found, speedSource: m.speedSource };
+  const b = (k: MetricKey) => badgeFor(k, ctx);
+  // ticket C's provenance for the roll-out and launch numbers it adds (total, roll, attack)
   const r = shotReadout(m, d);
-  const conf = shotConfidence(r);
   return (
-    <div data-testid="shot-panel" className="p-3 bg-neutral-900/95 rounded-2xl space-y-2 max-h-[calc(100vh-1.5rem)] overflow-y-auto">
-      <div className="flex items-center gap-2 text-sm">
-        <span className="font-semibold">Shot {shot.n} · {m.club.name}</span>
-        <div className="flex-1" />
-        <button className={`px-2 py-0.5 rounded ${tab === 'flight' ? 'bg-white/25' : 'bg-white/10'}`} onClick={() => setTab('flight')}>Flight</button>
-        <button className={`px-2 py-0.5 rounded ${tab === 'replay' ? 'bg-white/25' : 'bg-white/10'}`} onClick={() => setTab('replay')}>Replay</button>
-        <button className="px-2 py-0.5 rounded bg-white/10" onClick={onClose}>✕</button>
-      </div>
+    <Sheet
+      testid="shot-panel"
+      title={<>Shot {shot.n} · {m.club.name}</>}
+      onClose={onClose}
+      wide
+      actions={
+        <div className="inline-flex rounded-xl p-0.5 bg-white/5" role="group" aria-label="View">
+          <button className="chip min-h-8" aria-pressed={tab === 'flight'} onClick={() => setTab('flight')}>Flight</button>
+          <button className="chip min-h-8" aria-pressed={tab === 'replay'} onClick={() => setTab('replay')}>Replay</button>
+        </div>
+      }
+    >
+      <div className="space-y-3">
       {tab === 'flight' ? (
         <>
           <Range3D flight={f} previous={previous} units={units} roll={m.roll} />
-          <div data-testid="shot-confidence" className="flex items-center gap-2 text-[10px] text-neutral-400" title="how much the distance and direction rest on measurements">
-            <span>Confidence</span>
-            <div className="flex-1 h-1 rounded bg-white/10"><div className="h-1 rounded bg-emerald-300" style={{ width: `${Math.round(conf * 100)}%` }} /></div>
-            <span className="tabular-nums">{Math.round(conf * 100)}%</span>
-          </div>
-          <div data-testid="shot-numbers" className="grid grid-cols-4 gap-2 text-sm">
-            <Num label="Carry" value={dist(f.carryM, units)} l={r.carry} />
-            <Num label="Total" value={dist(m.roll.totalM, units)} l={r.total} />
-            <Num label="Roll" value={dist(m.roll.rollM, units)} l={r.roll} />
-            <Num label="Offline" value={offline(f.offlineM, units)} l={r.offline} />
-            <Num label="Apex" value={dist(f.apexM, units)} l={r.apex} />
-            <Num label="Tempo" value={`${shot.tempo.toFixed(1)}:1`} />
-            <Num label="Club speed" value={mph(m.launch.clubSpeedMps)} l={r.clubSpeed} />
-            <Num label="Ball speed" value={mph(m.launch.launch.ballSpeedMps)} l={r.ballSpeed} />
-            <Num label="Launch" value={`${m.launch.launch.vlaDeg.toFixed(1)}°`} l={r.launch} />
-            <Num label="Attack" value={`${signed(m.launch.attackDeg)}°`} l={r.attack} />
-            <Num label="Spin" value={`${(m.launch.launch.spinRpm / 1000).toFixed(1)}k`} l={r.spin} />
-            <Num label="Strike" value={cap(m.launch.strike)} est />
-            <Num label="Shape" value={cap(m.launch.shape)} est />
-            <Num label="Low point" value={d?.found ? `${signed(d.lowPointCm!)} cm` : '—'} l={r.lowPoint} />
-            <Num label="Path / face" value={d?.found ? `${signed(d.pathDeg!)}° / ${signed(d.faceDeg!)}°` : '—'} est />
+          {confidence && <ConfidenceBar c={confidence} />}
+          <div data-testid="shot-numbers" className="grid grid-cols-3 sm:grid-cols-4 gap-x-3 gap-y-2.5 text-sm">
+            <Num label="Carry" value={dist(f.carryM, units)} badge={b('carry')} />
+            <Num label="Total" value={dist(m.roll.totalM, units)} badge={r.total.source} l={r.total} />
+            <Num label="Roll" value={dist(m.roll.rollM, units)} badge={r.roll.source} l={r.roll} />
+            <Num label="Offline" value={offline(f.offlineM, units)} badge={b('offline')} />
+            <Num label="Apex" value={dist(f.apexM, units)} badge={b('apex')} />
+            <Num label="Tempo" value={`${shot.tempo.toFixed(1)}:1`} badge={b('tempo')} />
+            <Num label="Club speed" value={mph(m.launch.clubSpeedMps)} badge={b('clubSpeed')} />
+            <Num label="Ball speed" value={mph(m.launch.launch.ballSpeedMps)} badge={b('ballSpeed')} />
+            <Num label="Launch" value={`${m.launch.launch.vlaDeg.toFixed(1)}°`} badge={b('launch')} />
+            <Num label="Attack" value={`${signed(m.launch.attackDeg)}°`} badge={r.attack.source} l={r.attack} />
+            <Num label="Spin" value={`${(m.launch.launch.spinRpm / 1000).toFixed(1)}k`} badge={b('spin')} />
+            <Num label="Strike" value={cap(m.launch.strike)} badge={b('strike')} />
+            <Num label="Shape" value={cap(m.launch.shape)} badge={b('shape')} />
+            <Num label="Low point" value={d?.found ? `${signed(d.lowPointCm!)} cm` : '—'} badge={b('lowPoint')} />
+            <Num label="Path" value={d?.found ? `${signed(d.pathDeg!)}°` : '—'} badge={b('path')} />
+            <Num label="Face" value={d?.found ? `${signed(d.faceDeg!)}°` : '—'} badge={b('face')} />
+            <Num label="Sway" value={`${Math.abs(shot.swayHeadCm).toFixed(1)} cm`} badge={b('sway')} />
           </div>
           {d && <DivotView divot={d} ballLineCm={shot.ballLineCm} />}
-          <p className="text-[11px] text-neutral-400">
-            ~ = estimate. Speed from the {SOURCE[m.speedSource]}
+          <p className="text-xs text-ink-3">
+            Badges: measured (read from the camera), estimated (inferred), modelled (launch and flight model). Speed from the {SOURCE[m.speedSource]}
             {m.calibration !== 1 ? `, × ${m.calibration.toFixed(2)} calibration` : ''}. Face angle is inferred from the brush mark, not measured.
           </p>
           <form
@@ -74,33 +83,26 @@ export function ShotPanel({ shot, previous, units, onClose, onCalibrate }: {
               setCal('');
             }}
           >
-            <span className="text-neutral-400">This carried</span>
-            <input value={cal} onChange={(e) => setCal(e.target.value)} inputMode="numeric" placeholder={units === 'yards' ? 'yd' : 'm'} className="w-16 px-2 py-1 rounded bg-white/10" />
-            <button className="px-2 py-1 rounded bg-white/15">Calibrate {m.club.name}</button>
+            <label className="text-ink-2" htmlFor="cal-carry">This carried</label>
+            <input id="cal-carry" value={cal} onChange={(e) => setCal(e.target.value)} inputMode="numeric" placeholder={units === 'yards' ? 'yd' : 'm'} className="w-16 h-9 px-2 rounded-lg bg-white/10 border border-line" />
+            <button className="btn h-9 min-h-9 text-xs">Calibrate {m.club.name}</button>
           </form>
         </>
       ) : (
         <ReplayView replay={shot.capture.replay} onClose={() => setTab('flight')} />
       )}
-    </div>
+      </div>
+    </Sheet>
   );
 }
 
-const BADGE = { measured: 'M', estimated: 'E', modelled: 'Mod' } as const;
-
-function Num({ label, value, est, l }: { label: string; value: string; est?: boolean; l?: Labelled }) {
+function Num({ label, value, badge, l }: { label: string; value: string; badge: Badge; l?: Labelled }) {
   return (
-    <div className="flex flex-col">
-      <span className="text-[10px] uppercase tracking-wider text-neutral-400">
-        {label}
-        {est && !l && <span title="estimate"> ~</span>}
-        {l && (
-          <span data-source={l.source} title={`${l.source}, ${Math.round(l.confidence * 100)}% confidence: ${l.note}`} className="ml-1 normal-case text-[9px] text-emerald-300/80">
-            {BADGE[l.source]}
-          </span>
-        )}
+    <div className="flex flex-col min-w-0 gap-0.5" data-source={l?.source} title={l ? `${l.source}, ${Math.round(l.confidence * 100)}% confidence: ${l.note}` : undefined}>
+      <span className="label flex items-center gap-1 whitespace-nowrap">
+        {label} <MetricBadge badge={badge} />
       </span>
-      <span className="font-semibold tabular-nums">{value}</span>
+      <span className="font-mono font-semibold tabular-nums truncate">{value}</span>
     </div>
   );
 }

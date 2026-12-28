@@ -39,7 +39,7 @@ export function DivotView({ divot, ballLineCm }: { divot: DivotResult; ballLineC
   return (
     <div data-testid="divot" className="space-y-1">
       <canvas ref={ref} className="w-full rounded-lg" style={{ transform: 'scaleX(-1)' }} />
-      {!divot.found && <p className="text-xs text-neutral-400">No brush mark found: thin or a miss (or the mat was not brushed back).</p>}
+      {!divot.found && <p className="text-xs text-ink-3">No brush mark found: thin or a miss (or the mat was not brushed back).</p>}
     </div>
   );
 }

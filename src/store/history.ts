@@ -16,6 +16,10 @@ export type ShotRecord = {
   faceDeg: number | null;
   strike: string;
   speedSource: string;
+  /** v2 (optional: older records lack them) */
+  shape?: string;
+  swayHeadCm?: number;
+  confidence?: number;
 };
 
 const DB = 'swingcam';
@@ -75,4 +79,24 @@ export function statsByClub(shots: ShotRecord[]): ClubStats[] {
       avgTempo: mean((s) => s.tempo),
     };
   });
+}
+
+export type SessionClubStats = ClubStats & { bestCarryM: number; avgLowPointCm: number | null; avgClubSpeedMps: number };
+export type SessionSummary = { n: number; since: number; clubs: SessionClubStats[]; avgTempo: number | null; longest: ShotRecord | null };
+
+/** Summary of the shots since `since` (the session start): per-club stats, the longest carry. */
+export function sessionSummary(all: ShotRecord[], since: number): SessionSummary {
+  const shots = all.filter((s) => s.at >= since);
+  const clubs = statsByClub(shots).map((c): SessionClubStats => {
+    const xs = shots.filter((s) => s.club === c.club);
+    const lps = xs.map((s) => s.lowPointCm).filter((v): v is number => v !== null);
+    return {
+      ...c,
+      bestCarryM: Math.max(...xs.map((s) => s.carryM)),
+      avgLowPointCm: lps.length ? lps.reduce((a, b) => a + b, 0) / lps.length : null,
+      avgClubSpeedMps: xs.reduce((a, s) => a + s.clubSpeedMps, 0) / xs.length,
+    };
+  });
+  const longest = shots.reduce<ShotRecord | null>((b, s) => (!b || s.carryM > b.carryM ? s : b), null);
+  return { n: shots.length, since, clubs, avgTempo: shots.length ? shots.reduce((a, s) => a + s.tempo, 0) / shots.length : null, longest };
 }

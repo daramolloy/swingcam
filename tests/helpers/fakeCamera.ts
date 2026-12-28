@@ -56,6 +56,31 @@ export async function installFakeCamera(page: Page, opts: FakeCamOptions = {}) {
         const f = pick(fm);
         return cams.find((x) => x.facing === f) ?? cams[0];
       };
+      // per-track facing, label and frame rate, on the prototype: WebKit and Firefox do not keep
+      // own properties set on a track
+      const fakeTracks = new WeakMap<MediaStreamTrack, { cam: Cam; timer: number }>();
+      const P = MediaStreamTrack.prototype;
+      const origSettings = P.getSettings, origStop = P.stop;
+      const origLabel = Object.getOwnPropertyDescriptor(P, 'label')!.get!;
+      Object.defineProperty(P, 'getSettings', {
+        configurable: true,
+        writable: true,
+        value(this: MediaStreamTrack) {
+          const f = fakeTracks.get(this);
+          const base = origSettings.call(this);
+          return f ? { ...base, width: w, height: h, frameRate: 30, facingMode: f.cam.facing, deviceId: f.cam.deviceId } : base;
+        },
+      });
+      Object.defineProperty(P, 'label', { configurable: true, get(this: MediaStreamTrack) { return fakeTracks.get(this)?.cam.label ?? origLabel.call(this); } });
+      Object.defineProperty(P, 'stop', {
+        configurable: true,
+        writable: true,
+        value(this: MediaStreamTrack) {
+          const f = fakeTracks.get(this);
+          if (f) clearInterval(f.timer);
+          origStop.call(this);
+        },
+      });
       const gum = async (c: MediaStreamConstraints) => {
         state.calls.push(JSON.parse(JSON.stringify(c)));
         const err = (name: string) => Object.assign(new Error(name), { name });
@@ -81,27 +106,21 @@ export async function installFakeCamera(page: Page, opts: FakeCamOptions = {}) {
           }
         };
         draw();
-        const timer = setInterval(draw, 1000 / 30);
+        const timer = window.setInterval(draw, 1000 / 30);
         const stream = canvas.captureStream(30);
         const track = stream.getVideoTracks()[0];
-        const orig = track.getSettings.bind(track);
-        Object.defineProperty(track, 'label', { value: cam.label });
-        track.getSettings = () => ({ ...orig(), width: w, height: h, frameRate: 30, facingMode: cam.facing, deviceId: cam.deviceId });
-        const stop = track.stop.bind(track);
-        track.stop = () => {
-          clearInterval(timer);
-          stop();
-        };
+        fakeTracks.set(track, { cam, timer });
         state.opened.push(cam.deviceId);
         return stream;
       };
-      if (!navigator.mediaDevices) Object.defineProperty(navigator, 'mediaDevices', { value: {}, configurable: true });
-      const md = navigator.mediaDevices as MediaDevices;
-      Object.defineProperty(md, 'getUserMedia', { value: gum, configurable: true });
-      Object.defineProperty(md, 'enumerateDevices', {
-        value: async () => cams.map((x) => ({ kind: 'videoinput', deviceId: x.deviceId, label: x.label, groupId: 'fake', toJSON() { return this; } })),
-        configurable: true,
-      });
+      const enumerate = async () => cams.map((x) => ({ kind: 'videoinput', deviceId: x.deviceId, label: x.label, groupId: 'fake', toJSON() { return this; } }));
+      // on the prototype (WebKit does not keep own properties set on navigator.mediaDevices) and,
+      // where there is no MediaDevices at all, on a plain object
+      if (typeof MediaDevices !== 'undefined') {
+        Object.defineProperty(MediaDevices.prototype, 'getUserMedia', { value: gum, configurable: true, writable: true });
+        Object.defineProperty(MediaDevices.prototype, 'enumerateDevices', { value: enumerate, configurable: true, writable: true });
+      }
+      if (!navigator.mediaDevices) Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: gum, enumerateDevices: enumerate }, configurable: true });
       // Web Speech: record instead of speaking
       class Utt {
         text: string;

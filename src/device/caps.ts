@@ -127,7 +127,7 @@ export function profileFor(c: DeviceCaps, camera: CameraChoice): Profile {
   if (!f.wasmSimd) notes.push('no WASM SIMD: CPU pose will be slow');
   const lowMem = f.deviceMemoryGb !== null && f.deviceMemoryGb <= 2;
   const weak = (f.cores !== null && f.cores <= 4) || (f.deviceMemoryGb !== null && f.deviceMemoryGb <= 3);
-  if (!f.rvfc) notes.push('no requestVideoFrameCallback: frames are polled');
+  if (!f.rvfc) notes.push('no requestVideoFrameCallback (Firefox before 132, Safari before 15.4): frames are polled');
   if (c.os === 'ios') notes.push('iOS: tap Start (camera, audio and speech need a tap); turn off Center Stage');
   const rear = camera === 'rear';
   return {

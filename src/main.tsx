@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App.tsx";
 import { initPwa } from "./device/pwa.ts";
+import { RangeLab } from "./ui/RangeLab.tsx";
 import "./index.css";
 import { browserUpdateEnv, startUpdates } from "./pwa/update.ts";
 import { setUpdateStatus } from "./pwa/updateStatus.ts";
@@ -11,7 +12,7 @@ initPwa(import.meta.env.PROD);
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <App />
+    {new URLSearchParams(location.search).has("range") ? <RangeLab /> : <App />}
   </StrictMode>,
 );
 

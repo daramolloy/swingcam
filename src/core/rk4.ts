@@ -4,9 +4,9 @@
 //
 // Coordinates: x down the target line, y up, z to the right of the target line (metres).
 // spinAxisDeg tilts the backspin axis: + curves the ball right (fade/slice for a right-hander).
-// Aerodynamic coefficients follow the usual spin-ratio fits (S = r * omega / v):
-//   Cd = CD0 + CD_S * S,   Cl = CL_MAX * (1 - exp(-S / S0))
-// tuned so TrackMan tour launch numbers carry to their published distances.
+// Aerodynamic coefficients are functions of spin ratio and Reynolds number (src/core/aero.ts),
+// tuned so TrackMan tour launch numbers carry to their published carry and max height.
+import { aero, AERO_V2, AIR_MU, BALL_D, type AeroParams } from './aero.ts';
 
 export const G = 9.80665;
 export const MPH = 0.44704;
@@ -14,12 +14,13 @@ export const YD = 0.9144;
 
 export const BALL = { massKg: 0.04593, radiusM: 0.021335 };
 export const AIR = { rho: 1.204 };
-export const AERO = { CD0: 0.22, CD_S: 0.24, CL_MAX: 0.32, S0: 0.12, spinDecayPerS: 0.04 };
 
 export type Launch = { ballSpeedMps: number; vlaDeg: number; hlaDeg: number; spinRpm: number; spinAxisDeg: number };
 export type FlightPoint = { t: number; x: number; y: number; z: number };
-export type Flight = { points: FlightPoint[]; carryM: number; offlineM: number; apexM: number; flightS: number; landingAngleDeg: number };
-export type FlightOptions = { dt?: number; drag?: boolean; magnus?: boolean; rho?: number; maxS?: number };
+/** landing: velocity (m/s, flight coordinates) and backspin left (rpm) when the ball comes down, for the roll-out */
+export type Landing = { vx: number; vy: number; vz: number; spinRpm: number };
+export type Flight = { points: FlightPoint[]; carryM: number; offlineM: number; apexM: number; flightS: number; landingAngleDeg: number; landing: Landing };
+export type FlightOptions = { dt?: number; drag?: boolean; magnus?: boolean; rho?: number; maxS?: number; aero?: AeroParams };
 
 const D2R = Math.PI / 180;
 
@@ -29,19 +30,20 @@ export type Forces = { gravity: V3; drag: V3; magnus: V3; spinRpm: number };
 /** Accelerations (m/s^2) on the ball at flight time t with velocity v, split by force: for the
  *  Pipeline view's force arrows. The same formulas as simulate(). */
 export function forcesAt(l: Launch, t: number, v: V3, o: FlightOptions = {}): Forces {
-  const drag = o.drag ?? true, magnus = o.magnus ?? true, rho = o.rho ?? AIR.rho;
+  const drag = o.drag ?? true, magnus = o.magnus ?? true, rho = o.rho ?? AIR.rho, ap = o.aero ?? AERO_V2;
   const r = BALL.radiusM, A = Math.PI * r * r, k = (0.5 * rho * A) / BALL.massKg;
   const hla = l.hlaDeg * D2R, ax = l.spinAxisDeg * D2R;
   const right = { x: -Math.sin(hla), y: 0, z: Math.cos(hla) };
   const wHat = { x: Math.cos(ax) * right.x, y: -Math.sin(ax), z: Math.cos(ax) * right.z };
-  const w = ((l.spinRpm * 2 * Math.PI) / 60) * Math.exp(-AERO.spinDecayPerS * t);
+  const w = ((l.spinRpm * 2 * Math.PI) / 60) * Math.exp(-ap.spinDecayPerS * t);
   const sp = Math.hypot(v.x, v.y, v.z) || 1e-9;
   const S = (r * w) / sp;
-  const cd = AERO.CD0 + (magnus ? AERO.CD_S * S : 0);
+  const co = aero(magnus ? S : 0, (rho * sp * BALL_D) / AIR_MU, ap);
+  const cd = co.cd;
   const dragA = drag ? { x: -k * cd * sp * v.x, y: -k * cd * sp * v.y, z: -k * cd * sp * v.z } : { x: 0, y: 0, z: 0 };
   let mag = { x: 0, y: 0, z: 0 };
   if (magnus && w > 0) {
-    const cl = AERO.CL_MAX * (1 - Math.exp(-S / AERO.S0));
+    const cl = co.cl;
     mag = {
       x: k * cl * sp * (wHat.y * v.z - wHat.z * v.y),
       y: k * cl * sp * (wHat.z * v.x - wHat.x * v.z),
@@ -56,6 +58,7 @@ export function simulate(l: Launch, o: FlightOptions = {}): Flight {
   const drag = o.drag ?? true;
   const magnus = o.magnus ?? true;
   const rho = o.rho ?? AIR.rho;
+  const ap = o.aero ?? AERO_V2;
   const r = BALL.radiusM;
   const A = Math.PI * r * r;
   const k = (0.5 * rho * A) / BALL.massKg;
@@ -74,16 +77,17 @@ export function simulate(l: Launch, o: FlightOptions = {}): Flight {
     const [, , , vx, vy, vz] = st;
     const v = Math.hypot(vx, vy, vz) || 1e-9;
     let axx = 0, ayy = -G, azz = 0;
-    const w = omega0 * Math.exp(-AERO.spinDecayPerS * tt);
+    const w = omega0 * Math.exp(-ap.spinDecayPerS * tt);
     const S = (r * w) / v;
+    const co = aero(magnus ? S : 0, (rho * v * BALL_D) / AIR_MU, ap);
     if (drag) {
-      const cd = AERO.CD0 + (magnus ? AERO.CD_S * S : 0);
+      const cd = co.cd;
       axx -= k * cd * v * vx;
       ayy -= k * cd * v * vy;
       azz -= k * cd * v * vz;
     }
     if (magnus && w > 0) {
-      const cl = AERO.CL_MAX * (1 - Math.exp(-S / AERO.S0));
+      const cl = co.cl;
       // lift along wHat x v
       const cx = wHat.y * vz - wHat.z * vy;
       const cy = wHat.z * vx - wHat.x * vz;
@@ -129,6 +133,7 @@ export function simulate(l: Launch, o: FlightOptions = {}): Flight {
         apexM: apex,
         flightS: t,
         landingAngleDeg: (Math.atan2(-vy, Math.hypot(vx, vz)) * 180) / Math.PI,
+        landing: { vx, vy, vz, spinRpm: l.spinRpm * Math.exp(-ap.spinDecayPerS * t) },
       };
     }
     s = n;
@@ -137,5 +142,5 @@ export function simulate(l: Launch, o: FlightOptions = {}): Flight {
     points.push({ t, x: s[0], y: s[1], z: s[2] });
   }
   const last = points[points.length - 1];
-  return { points, carryM: last.x, offlineM: last.z, apexM: apex, flightS: t, landingAngleDeg: 0 };
+  return { points, carryM: last.x, offlineM: last.z, apexM: apex, flightS: t, landingAngleDeg: 0, landing: { vx: s[3], vy: s[4], vz: s[5], spinRpm: 0 } };
 }

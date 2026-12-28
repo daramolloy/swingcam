@@ -31,6 +31,28 @@ from the shape of the brush mark, not measured.
 - Accessibility: dark theme with AA contrast, a visible keyboard focus ring, labelled dialogs,
   and no animations when the system asks for reduced motion.
 
+## Privacy
+
+Everything runs on the device: the camera picture, pose, the mat and divot, speed and the ball
+flight are all computed in the browser, and nothing is uploaded. swingcam has no server, no
+account, no analytics and no third-party requests. The pose model, its WebAssembly runtime,
+OpenCV.js and the fonts are served with the app itself.
+
+- **Your data stays in this browser** until you delete it: settings, setup state and drills in
+  localStorage, shot history in IndexedDB, the offline copy of the app in Cache Storage.
+  **Settings → Delete all my data** clears all three.
+- **Diagnostics and session files** are only made when you tap Save, and they go where you
+  choose (the share sheet or a download).
+- **GSPro**: the only network peer swingcam can talk to is the relay you run on your own PC on
+  the LAN (see below), and only once you set it up.
+- **MediaPipe's usage logging is removed at build time.** `@mediapipe/tasks-vision` 1.5.0
+  contains a logger that would POST usage data to `odml.pa.googleapis.com` every 60 s, and a
+  default download path on `www.gstatic.com`. `scripts/mediapipe-privacy.ts` (a Vite plugin)
+  rewrites the bundle so the logger never sends and the default path is the local copy. The
+  build fails if a MediaPipe update changes that code. `tests/e2e/privacy.spec.ts` runs a whole
+  session (camera, pose, a swing, mat, flight, history, the demo) with every request to a host
+  other than 127.0.0.1 blocked and recorded, and requires none.
+
 ## iPad setup
 
 1. Put the iPad on a tripod 2 to 2.5 m (6 to 8 ft) in front of you, at hip height, in landscape,

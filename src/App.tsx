@@ -17,6 +17,7 @@ import { SwingSession, type ShotCapture } from './engine/session.ts';
 import type { Landmark } from './pose/pose.ts';
 import { saveDrillRun } from './store/drills.ts';
 import { addShot } from './store/history.ts';
+import { deleteAllData } from './store/wipe.ts';
 import { loadSettings, saveSettings, type Settings } from './store/settings.ts';
 import { MatEditor } from './ui/MatEditor.tsx';
 import { HistoryView } from './ui/HistoryView.tsx';
@@ -674,6 +675,12 @@ export default function App() {
           onSaveDiagnostics={() => void saveDiagnostics()}
           updateStatus={updateStatus}
           onRerunSetup={rerunGuide}
+          onDeleteAll={() => {
+            void deleteAllData().then((r) => {
+              (window as unknown as { __swingcamDeleted?: unknown }).__swingcamDeleted = r;
+              location.reload();
+            });
+          }}
           onSaveSession={() => {
             const l = lastSessionRef.current;
             if (l) download(sessionFileBlob(l.data, l.summary, 'app'));

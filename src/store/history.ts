@@ -22,7 +22,8 @@ export type ShotRecord = {
   confidence?: number;
 };
 
-const DB = 'swingcam';
+export const HISTORY_DB = 'swingcam';
+const DB = HISTORY_DB;
 const STORE = 'shots';
 
 function open(): Promise<IDBDatabase> {

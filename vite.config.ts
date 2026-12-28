@@ -6,6 +6,7 @@ import basicSsl from '@vitejs/plugin-basic-ssl';
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { execSync } from 'node:child_process';
+import { mediapipePrivacy } from './scripts/mediapipe-privacy.ts';
 
 // Build version: git short sha (+ '-dirty' with uncommitted changes) and the build time. Shown in
 // the probe panel and in Settings, written into the diagnostics, and part of the service worker
@@ -52,8 +53,10 @@ function precacheList(): Plugin {
 export default defineConfig(({ command }) => ({
   base: './',
   define: { __APP_VERSION__: JSON.stringify(APP_VERSION) },
-  plugins: [react(), tailwindcss(), ...(command === 'serve' && !process.env.PREVIEW ? [basicSsl()] : []), precacheList()],
+  plugins: [mediapipePrivacy(), react(), tailwindcss(), ...(command === 'serve' && !process.env.PREVIEW ? [basicSsl()] : []), precacheList()],
   build: { target: 'es2022', chunkSizeWarningLimit: 1500 },
+  // pre-bundling would skip the privacy patch in dev: keep MediaPipe in the transform pipeline
+  optimizeDeps: { exclude: ['@mediapipe/tasks-vision'] },
   server: { host: '0.0.0.0', port: 5175, strictPort: true },
   test: { include: ['tests/unit/**/*.test.ts'], testTimeout: 30_000 },
 }));

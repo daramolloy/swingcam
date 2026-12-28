@@ -1,3 +1,4 @@
+import { useState } from 'react';
 // Settings: handedness, units, height, mat size, ball line, mat colour, chime, calibration reset,
 // setup guide, build version, diagnostics.
 import type { Settings } from '../store/settings.ts';
@@ -5,7 +6,7 @@ import { DEFAULT_MAT_COLOR, type MatColor } from '../vision/matColor.ts';
 import { versionLabel } from '../version.ts';
 import { Sheet } from './v2/Sheet.tsx';
 
-export function SettingsView({ s, set, onClose, onMatDebug, onSaveDiagnostics, updateStatus, onSaveSession, onRerunSetup }: {
+export function SettingsView({ s, set, onClose, onMatDebug, onSaveDiagnostics, updateStatus, onSaveSession, onRerunSetup, onDeleteAll }: {
   s: Settings;
   set: (p: Partial<Settings>) => void;
   onClose: () => void;
@@ -14,6 +15,7 @@ export function SettingsView({ s, set, onClose, onMatDebug, onSaveDiagnostics, u
   updateStatus?: string;
   onSaveSession?: () => void;
   onRerunSetup?: () => void;
+  onDeleteAll?: () => void;
 }) {
   const mc = s.matColor;
   const setMc = (p: Partial<MatColor>) => set({ matColor: { ...mc, ...p } });
@@ -105,9 +107,29 @@ export function SettingsView({ s, set, onClose, onMatDebug, onSaveDiagnostics, u
           )}
         </div>
       </Row>
-      <p className="text-xs text-ink-3">Everything stays on this device (localStorage and IndexedDB). No account, no server.</p>
+      <p data-testid="privacy-note" className="text-xs text-ink-3">
+        Privacy: everything runs on this device and nothing is uploaded. Your data stays in this browser until you delete it.
+        Diagnostics and session files are only shared when you tap Save and choose where.
+      </p>
+      {onDeleteAll && <DeleteAll onDelete={onDeleteAll} />}
       </div>
     </Sheet>
+  );
+}
+
+/** Two taps: the first asks, the second deletes (no browser confirm dialog, which iOS can suppress). */
+function DeleteAll({ onDelete }: { onDelete: () => void }) {
+  const [ask, setAsk] = useState(false);
+  return (
+    <Row label="Your data">
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <button data-testid="delete-all-data" className={`btn h-8 min-h-8 text-xs ${ask ? 'bg-danger text-white' : ''}`} onClick={() => (ask ? onDelete() : setAsk(true))}>
+          {ask ? 'Tap again to delete everything' : 'Delete all my data'}
+        </button>
+        {ask && <button className="btn h-8 min-h-8 text-xs" onClick={() => setAsk(false)}>Keep it</button>}
+        <span className="text-ink-3">Settings, shot history, drills and the offline copy of the app.</span>
+      </div>
+    </Row>
   );
 }
 

@@ -28,7 +28,10 @@ self.addEventListener('activate', (e) => {
 
 self.addEventListener('fetch', (e) => {
   const req = e.request;
-  if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
+  const url = new URL(req.url);
+  if (req.method !== 'GET' || url.origin !== self.location.origin) return;
+  // the GSPro relay status is live, never cached (a cached copy would claim a relay that is gone)
+  if (url.pathname.endsWith('/swingcam-relay.json')) return;
   e.respondWith(
     (async () => {
       const cache = await caches.open(CACHE);

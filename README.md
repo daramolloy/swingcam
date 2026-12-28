@@ -35,6 +35,48 @@ Settings: right or left-handed, yards or metres, your height (used for the body 
 ball line, chime. Shot history (numbers only) stays on the iPad in IndexedDB; the History panel shows a
 dispersion plot and per-club averages.
 
+## Demo mode (no camera)
+
+**Watch the demo** on the start screen (or open `?demo=1`) runs the whole pipeline (pose, swing
+state machine, mat fit, divot, speed, launch, flight) on a bundled clip instead of the camera. The
+clip is the rendered synthetic golfer and mat from the tests (`npm run demo-clip` remakes
+`public/demo/swing.webm` and `swing.mp4`), played frame by frame at real speed and looped. Browsers
+without camera access get the demo as the main button. Demo shots use the clip's own setup (60 × 30 cm
+mat, right-handed, no calibration), are not saved to History, and are sent to GSPro if the bridge is
+connected, so the bridge can be tried without a camera. The synthetic golfer swings slowly (about
+18 mph clubhead speed), so the demo shots are short.
+
+## GSPro, OpenTeeGolf and Muni (Windows PC)
+
+swingcam sends each shot to a simulator on your PC through the GSPro Open Connect v1 API: ball speed
+(mph), vertical and horizontal launch angle, total spin (plus back and side spin), spin axis and club
+speed. OpenTeeGolf and Muni accept the same API. All values are swingcam's estimates.
+
+`relay/swingcam_relay.py` is one Python file, standard library only. It serves a copy of the app over
+HTTPS on your LAN with a self-signed certificate it makes itself (so the phone can open the camera and
+talk to the relay without a mixed-content block), takes the shots over a WebSocket (`/ws`) and forwards
+them over TCP to `127.0.0.1:921`, with heartbeats every 2 s and the ready flags (ready when the app is
+connected, ball detected at address).
+
+1. Install Python 3.8 or later from python.org (tick **Add python.exe to PATH**).
+2. Get the built app: `npm install` and `npm run build` in this folder (gives `dist\`), or a release with
+   `dist\` in it.
+3. In GSPro turn on Open Connect (the GSPro Connect window shows it listening on port 921) and start a
+   round. For OpenTeeGolf or Muni, enable their Open Connect / GSPro API option; add
+   `--gspro-port <port>` if it is not 921.
+4. In a terminal in this folder: `python relay\swingcam_relay.py --app dist`. When Windows asks, allow
+   Python on **private** networks. It prints the address to open, e.g. `https://192.168.1.20:8443/`.
+5. On the phone or iPad (same Wi-Fi) open that address, accept the certificate warning once (Safari:
+   **Show Details → visit this website**), and add it to the Home Screen. The **GSPro** button shows two
+   dots, relay and GSPro; both turn green when connected.
+6. Swing. Each shot appears in GSPro; GSPro's reply is shown at the bottom of the GSPro panel.
+
+Options: `--port` (default 8443), `--gspro-host`, `--gspro-port`, `--heartbeat`, `--cert-dir` (default
+`%USERPROFILE%\.swingcam-relay`; the certificate is remade when the PC's IP address changes, and the
+phone then asks once more). If the app is opened from somewhere else (e.g. the public site), the GSPro
+panel takes a relay address (`wss://<PC IP>:8443/ws`), which works once the device has accepted the
+relay's certificate by opening the relay address once. `npm run relay` runs it from WSL or macOS.
+
 ## How it works
 
 - **Camera and pose.** `getUserMedia` front camera (asks for 60 fps), shown mirrored; all processing
@@ -192,7 +234,7 @@ scripts).
 ```bash
 npm install          # also copies the MediaPipe WASM and OpenCV.js into public/ (scripts/copy-assets.mjs)
 npm run dev          # https://<your LAN IP>:5175/ with a self-signed certificate
-npm test             # unit tests (vitest), production build, headless Chromium tests (Playwright)
+npm test             # unit tests (vitest), relay test (python3), production build, headless Chromium tests (Playwright)
 npm run build        # dist/: index.html, manifest, service worker, assets
 ```
 

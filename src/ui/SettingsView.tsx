@@ -1,7 +1,7 @@
 // Settings: handedness, units, height, mat size, ball line, chime, calibration reset.
 import type { Settings } from '../store/settings.ts';
 
-export function SettingsView({ s, set, onClose }: { s: Settings; set: (p: Partial<Settings>) => void; onClose: () => void }) {
+export function SettingsView({ s, set, onClose, onSaveSession }: { s: Settings; set: (p: Partial<Settings>) => void; onClose: () => void; onSaveSession?: () => void }) {
   return (
     <div data-testid="settings" className="p-4 bg-neutral-900/95 rounded-2xl space-y-3 text-sm max-h-[calc(100vh-1.5rem)] overflow-y-auto">
       <div className="flex items-center">
@@ -29,6 +29,19 @@ export function SettingsView({ s, set, onClose }: { s: Settings; set: (p: Partia
       <Row label={`Ball line ${s.ballLineCm.toFixed(0)} cm along the mat${s.ballLineCm === s.matWidthCm / 2 ? ' (centre)' : ''}`}>
         <input type="range" min={0} max={s.matWidthCm} step={0.5} value={s.ballLineCm} onChange={(e) => set({ ballLineCm: Number(e.target.value) })} className="w-full" />
       </Row>
+      <Row label="Mat">
+        <Seg value={s.matMode} options={[['mat', 'Divot mat'], ['noMat', 'No mat']]} onChange={(v) => set({ matMode: v })} />
+        {s.matMode === 'noMat' && <p className="text-xs text-neutral-400 mt-1">Tempo, sway, hand and club speed from the wrists and a modelled flight; low point and path need the mat.</p>}
+      </Row>
+      <Row label="Mat colour">
+        <div className="flex gap-2 items-center text-xs">
+          <span className="text-neutral-400">{s.customMat ? 'Custom (learned from a tap)' : 'Green-and-white (default). Tap the mat in the Mat editor to learn another colour.'}</span>
+          {s.customMat && <button className="px-2 py-0.5 rounded bg-white/15" onClick={() => set({ customMat: null })}>Use default</button>}
+        </div>
+      </Row>
+      <Row label="Camera shutter (streak speed)">
+        <Seg value={s.exposureS === null ? 'auto' : String(Math.round(1 / s.exposureS))} options={[['auto', 'Frame time'], ['120', '1/120 s'], ['250', '1/250 s']]} onChange={(v) => set({ exposureS: v === 'auto' ? null : 1 / Number(v) })} />
+      </Row>
       <Row label="Address chime">
         <Seg value={s.chime ? 'on' : 'off'} options={[['on', 'On'], ['off', 'Off']]} onChange={(v) => set({ chime: v === 'on' })} />
       </Row>
@@ -43,6 +56,11 @@ export function SettingsView({ s, set, onClose }: { s: Settings; set: (p: Partia
           )}
         </div>
       </Row>
+      {onSaveSession && (
+        <Row label="Session file">
+          <button data-testid="save-session" className="px-2 py-1 rounded bg-white/15 text-xs" onClick={onSaveSession}>Save the last swing (frames + analysis)</button>
+        </Row>
+      )}
       <p className="text-xs text-neutral-400">Everything stays on this iPad (localStorage and IndexedDB). No account, no server.</p>
     </div>
   );

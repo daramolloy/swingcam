@@ -1,5 +1,6 @@
 // User settings, kept in localStorage.
 import type { Pt } from '../core/homography.ts';
+import type { CustomMat } from '../vision/customMat.ts';
 
 export type ClubId = 'PW' | '9i' | '8i' | '7i' | '6i' | '5i' | 'HY' | '3W' | 'DR';
 
@@ -17,6 +18,12 @@ export type Settings = {
   manualCorners: { w: number; h: number; corners: Pt[] } | null;
   /** per-club carry calibration: multiplier on the clubhead speed estimate */
   calibration: Partial<Record<ClubId, number>>;
+  /** 'mat': divot, low point, path and the streak speed; 'noMat': tempo, sway, hand and club speed from the wrists, modelled flight */
+  matMode: 'mat' | 'noMat';
+  /** mat colour learned from a tap (null: the default green-and-white mat) */
+  customMat: CustomMat | null;
+  /** camera shutter time in seconds if known (null: assume the frame interval) */
+  exposureS: number | null;
 };
 
 export const DEFAULTS: Settings = {
@@ -30,6 +37,9 @@ export const DEFAULTS: Settings = {
   chime: true,
   manualCorners: null,
   calibration: {},
+  matMode: 'mat',
+  customMat: null,
+  exposureS: null,
 };
 
 const KEY = 'swingcam.settings.v1';

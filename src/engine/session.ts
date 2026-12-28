@@ -4,6 +4,7 @@
 import { FrameRing } from '../core/ringBuffer.ts';
 import { SwingStateMachine, type SwingEvent, type SwingState, type SwingTiming } from '../core/swingState.ts';
 import type { Engine, FrameCtx } from './engine.ts';
+import { LandmarkLog } from '../diag/sessionRecorder.ts';
 
 export const REPLAY_SECONDS = 2.0;
 const REPLAY_WIDTH = 384;
@@ -52,6 +53,8 @@ export class SwingSession {
   private hooks: SessionHooks;
   private engine: Engine;
   events: SwingEvent[] = [];
+  /** raw landmarks of the last seconds, for saving a shot as a session file */
+  readonly log = new LandmarkLog(8, 60);
 
   constructor(engine: Engine, hooks: SessionHooks, handedness: 'right' | 'left' = 'right') {
     this.engine = engine;
@@ -97,6 +100,7 @@ export class SwingSession {
       (this.machine.opts as { aspect: number }).aspect = f.w / f.h;
     }
     const lms = f.landmarks;
+    this.log.push(f.tS, f.raw === undefined ? lms : f.raw);
     this.live.push(f.tS, (slot) => {
       slot.canvas.getContext('2d')!.drawImage(f.video, 0, 0, slot.canvas.width, slot.canvas.height);
       slot.has = !!lms;

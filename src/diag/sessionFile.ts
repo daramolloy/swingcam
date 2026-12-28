@@ -19,7 +19,7 @@
 // Pure: PNG encoding and decoding are passed in (canvas in the browser, zlib in Node).
 import type { Landmark } from '../pose/pose.ts';
 import type { ImageLike } from '../vision/matFit.ts';
-import type { AnalysisSettings, SessionAnalysis, SessionData } from '../engine/analyze.ts';
+import type { Analysis, AnalysisSettings, SessionAnalysis, SessionData } from '../engine/analyze.ts';
 
 export const SESSION_FORMAT = 'swingcam-session/1';
 
@@ -94,13 +94,17 @@ export function fromSessionFile(f: SessionFileV1, codec: Pick<PngCodec, 'decode'
 
 /** The flat, comparable outputs of a session analysis (what expected values refer to). */
 export function summarize(a: SessionAnalysis): Summary {
-  const s = a.shot;
+  return summarizeShot(a.shot, a.fit?.pxPerCm ?? null, a.impactFound, a.handedness.confidence > 0.5 ? a.handedness.handedness : null);
+}
+
+/** The same summary from one shot's analysis (what the device stores in a saved session). */
+export function summarizeShot(s: Analysis | null, pxPerCm: number | null, impactFound = true, handedness: string | null = null): Summary {
   const r = (x: number | null | undefined, k = 100) => (x === null || x === undefined || !Number.isFinite(x) ? null : Math.round(x * k) / k);
   return {
-    impactFound: a.impactFound,
-    handedness: a.handedness.confidence > 0.5 ? a.handedness.handedness : null,
-    matFound: !!a.fit,
-    pxPerCm: r(a.fit?.pxPerCm),
+    impactFound,
+    handedness,
+    matFound: pxPerCm !== null,
+    pxPerCm: r(pxPerCm),
     mode: s?.mode ?? null,
     tempo: r(s?.tempo),
     backswingS: r(s?.backswingS, 1000),

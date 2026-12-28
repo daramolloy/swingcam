@@ -134,7 +134,7 @@ export const GOOD_ENOUGH = 0.95;
  * white-balanced variants; keep the fit with the best quality (scored on the flattened image).
  * `prep` maps the frame before fitting (the custom-mat colour canonicaliser), `isMat` scores.
  */
-export function fitMatRobust(cv: CV, img: ImageLike, profile: MatProfile, opts: { fit?: FitFn; prep?: (img: ImageLike) => ImageLike; isMat?: MatPixel } = {}): RobustFit {
+export function fitMatRobust(cv: CV, img: ImageLike, profile: MatProfile, opts: { fit?: FitFn; prep?: (img: ImageLike) => ImageLike; isMat?: MatPixel; /** try only this variant */ only?: 'raw' | 'flat' | 'flat+wb' } = {}): RobustFit {
   const fit = opts.fit ?? fitMat;
   const prep = opts.prep ?? ((x: ImageLike) => x);
   const isMat = opts.isMat ?? greenPixel;
@@ -148,9 +148,10 @@ export function fitMatRobust(cv: CV, img: ImageLike, profile: MatProfile, opts: 
     tried.push({ variant, quality: q });
     if (f && q > best.quality) best = { fit: f, variant, quality: q, tried };
   };
-  attempt('raw', () => img);
-  if (best.quality < GOOD_ENOUGH) attempt('flat', () => flat);
-  if (best.quality < GOOD_ENOUGH) attempt('flat+wb', () => flattenIllumination(grayWorld(img)));
+  const want = (v: RobustFit['variant']) => !opts.only || opts.only === v;
+  if (want('raw')) attempt('raw', () => img);
+  if (want('flat') && best.quality < GOOD_ENOUGH) attempt('flat', () => flat);
+  if (want('flat+wb') && best.quality < GOOD_ENOUGH) attempt('flat+wb', () => flattenIllumination(grayWorld(img)));
   return best;
 }
 

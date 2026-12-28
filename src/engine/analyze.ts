@@ -24,7 +24,7 @@ import { analyzeDivot, type DivotResult } from '../vision/divot.ts';
 import { fitMatRobust } from '../vision/illumination.ts';
 import { fitFromCorners, type ImageLike, type MatFit } from '../vision/matFit.ts';
 import { DEFAULT_MAT, withSize } from '../vision/matProfile.ts';
-import { streakSpeed } from '../vision/streak.ts';
+import { streakSpeed, type StreakEstimate } from '../vision/streak.ts';
 
 export type MatMode = 'mat' | 'noMat';
 export type Badge = 'measured' | 'estimated' | 'modelled' | 'unavailable';
@@ -71,6 +71,8 @@ export type Analysis = {
   clubSpeedMps: number;
   speedSource: SpeedSource;
   speedMethod: SpeedMethod;
+  /** the streak estimate with its sightings (null when no mat or no frames) */
+  streak: StreakEstimate | null;
   divot: DivotResult | null;
   lowPointCm: number | null;
   pathDeg: number | null;
@@ -79,6 +81,9 @@ export type Analysis = {
   badges: Record<'tempo' | 'sway' | 'handSpeed' | 'clubSpeed' | 'lowPoint' | 'path' | 'face' | 'flight', Badge>;
   unavailable: string[];
 };
+
+/** mean streak length below which the head was frozen by the shutter (no blur), cm */
+const FROZEN_STREAK_CM = 8;
 
 /** Default clubhead speed when nothing else is usable: a mid-handicap swing scaled by club. */
 const DEFAULT_SPEED = (tourMph: number) => tourMph * 0.82 * 0.44704;
@@ -109,20 +114,22 @@ export function analyzeShot(cv: CV | null, inp: ShotInputs, s: AnalysisSettings)
   let speed: number | null = null;
   let source: SpeedSource = 'default';
   let method: SpeedMethod = 'default';
+  let streak: StreakEstimate | null = null;
   if (mode === 'mat' && inp.fit && inp.beforeSmall && inp.frames.length) {
     const corners = inp.fit.corners.map((p) => ({ x: p.x * inp.frameScale, y: p.y * inp.frameScale }));
-    const st = streakSpeed(inp.frames, inp.beforeSmall, corners, inp.fit.widthCm, inp.fit.depthCm, t.impactT, { exposureS: s.exposureS ?? undefined });
-    if (st.speedMps !== null) {
+    const st = (streak = streakSpeed(inp.frames, inp.beforeSmall, corners, inp.fit.widthCm, inp.fit.depthCm, t.impactT, { exposureS: s.exposureS ?? undefined }));
+    // sharp sightings (shorter than a club head): the shutter froze the head, the streak carries
+    // no blur and one pair of centres is noisier than the head track over all sightings
+    const frozen = st.method === 'pair' && st.sightings.length > 0 && st.sightings.reduce((a, x) => a + x.lengthCm, 0) / st.sightings.length < FROZEN_STREAK_CM;
+    const tr = st.speedMps === null || frozen ? clubheadSpeedFromFrames(inp.frames, inp.beforeSmall, corners, inp.fit.widthCm, inp.fit.depthCm, t.impactT) : null;
+    if (tr && tr.speedMps !== null) {
+      speed = tr.speedMps;
+      source = 'clubhead';
+      method = 'track';
+    } else if (st.speedMps !== null) {
       speed = st.speedMps;
       source = 'clubhead';
       method = st.method === 'pair' ? 'streak-pair' : 'streak-exposure';
-    } else {
-      const tr = clubheadSpeedFromFrames(inp.frames, inp.beforeSmall, corners, inp.fit.widthCm, inp.fit.depthCm, t.impactT);
-      if (tr.speedMps !== null) {
-        speed = tr.speedMps;
-        source = 'clubhead';
-        method = 'track';
-      }
     }
   }
   const handSpeedMps = (t.handSpeedPeak * k) / 100;
@@ -150,6 +157,7 @@ export function analyzeShot(cv: CV | null, inp: ShotInputs, s: AnalysisSettings)
     clubSpeedMps: speed,
     speedSource: source,
     speedMethod: method,
+    streak,
     divot,
     lowPointCm: mode === 'mat' && divot?.found ? divot.lowPointCm! : null,
     pathDeg: mode === 'mat' && divot?.found ? divot.pathDeg! : null,

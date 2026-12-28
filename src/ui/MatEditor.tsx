@@ -3,11 +3,13 @@
 import { useRef, useState } from 'react';
 import type { Pt } from '../core/homography.ts';
 
-export function MatEditor({ w, h, corners, onChange }: {
+export function MatEditor({ w, h, corners, onChange, onTap }: {
   w: number;
   h: number;
   corners: Pt[];
   onChange: (c: Pt[]) => void;
+  /** a tap away from the corner handles (video px): learn the mat colour there */
+  onTap?: (p: Pt) => void;
 }) {
   const svgRef = useRef<SVGSVGElement>(null);
   const [pts, setPts] = useState<Pt[]>(corners);
@@ -27,6 +29,11 @@ export function MatEditor({ w, h, corners, onChange }: {
         viewBox={`0 0 ${w} ${h}`}
         preserveAspectRatio="xMidYMid meet"
         className="absolute inset-0 w-full h-full touch-none"
+        onPointerDown={(e) => {
+          if (drag.current >= 0 || !onTap || (e.target as Element).tagName === 'circle') return;
+          const p = toVideo(e);
+          if (p) onTap(p);
+        }}
         onPointerMove={(e) => {
           if (drag.current < 0) return;
           const p = toVideo(e);

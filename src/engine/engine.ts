@@ -18,7 +18,8 @@ export type EngineDom = {
   badge: HTMLElement;
 };
 
-export type FrameCtx = { tS: number; landmarks: Landmark[] | null; video: HTMLVideoElement; w: number; h: number };
+/** landmarks: after the pose filter; raw: straight from the landmarker (the session recorder keeps these) */
+export type FrameCtx = { tS: number; landmarks: Landmark[] | null; raw?: Landmark[] | null; video: HTMLVideoElement; w: number; h: number };
 export type FrameHook = (f: FrameCtx) => void;
 
 export type DebugInfo = {
@@ -232,6 +233,7 @@ export class Engine {
     d.pose.frames++;
     if (lms) d.pose.detected++;
     // confidence gating, short-occlusion hold, hidden-wrist fill, glitch reject, One-Euro smoothing
+    const raw = lms;
     lms = this.poseFilter.update(nowMs / 1000, lms);
     if (overlay.width !== w || overlay.height !== h) {
       overlay.width = w;
@@ -240,7 +242,7 @@ export class Engine {
     const ctx = overlay.getContext('2d')!;
     ctx.clearRect(0, 0, w, h);
     drawSkeleton(ctx, lms, w, h);
-    const f: FrameCtx = { tS: nowMs / 1000, landmarks: lms, video, w, h };
+    const f: FrameCtx = { tS: nowMs / 1000, landmarks: lms, raw, video, w, h };
     if (this.trace) this.trace.push({ i: readBarcode(video), t: f.tS, hx: lms ? (lms[15].x + lms[16].x) / 2 : NaN, hy: lms ? (lms[15].y + lms[16].y) / 2 : NaN });
     // one failing hook must not stall the loop or the others; the probe shows the error
     for (const hook of this.hooks) {

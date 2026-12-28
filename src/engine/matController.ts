@@ -9,6 +9,7 @@ import { canonicalize, learnMatColors, type CustomMat } from '../vision/customMa
 import { fitMatRobust } from '../vision/illumination.ts';
 
 export const MOVE_WARN_CM = 3;
+const VARIANTS = ['raw', 'flat', 'flat+wb'] as const;
 
 export type MatStatus = { fit: MatFit | null; source: 'auto' | 'manual' | 'none'; warning: string; fitMs: number };
 
@@ -38,7 +39,13 @@ export class MatController {
     this.cv ??= await loadCv();
   }
 
-  configure(widthCm: number, depthCm: number, ballLineCm: number, manual: MatController['manual']) {
+  /** false in no-mat mode: no fitting, no divot */
+  enabled = true;
+  private searchTurn = 0;
+
+  configure(widthCm: number, depthCm: number, ballLineCm: number, manual: MatController['manual'], matMode: 'mat' | 'noMat' = 'mat', customMat: CustomMat | null = null) {
+    this.enabled = matMode === 'mat';
+    this.customMat = customMat;
     this.profile = withSize(DEFAULT_MAT, widthCm, depthCm);
     this.ballLineCm = ballLineCm;
     this.manual = manual;
@@ -51,12 +58,15 @@ export class MatController {
     this.status = { fit: fitFromCorners(m.corners, this.profile.widthCm, this.profile.depthCm, 'manual'), source: 'manual', warning, fitMs: this.status.fitMs };
   }
 
-  /** Re-fit from a full-resolution frame (at ADDRESS, or on request). */
-  refit(img: ImageLike): MatStatus {
-    if (!this.cv) return this.status;
+  /** Re-fit from a full-resolution frame (at ADDRESS, or on request). `search`: the periodic
+   *  look for a missing mat from the frame loop: one variant per call (raw, flattened,
+   *  white-balanced in turn) so a frame never pays for all three. */
+  refit(img: ImageLike, search = false): MatStatus {
+    if (!this.cv || !this.enabled) return this.status;
     const t0 = performance.now();
     // raw, illumination-flattened and white-balanced variants; the cleanest fit wins
-    const auto = fitMatRobust(this.cv, img, this.profile, { prep: this.prep }).fit;
+    const only = search ? VARIANTS[this.searchTurn++ % VARIANTS.length] : undefined;
+    const auto = fitMatRobust(this.cv, img, this.profile, { prep: this.prep, only }).fit;
     const ms = performance.now() - t0;
     const prev = this.status.fit;
     if (this.manual && this.manual.w === img.width && this.manual.h === img.height) {

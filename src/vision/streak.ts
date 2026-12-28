@@ -210,6 +210,9 @@ export function medianFrame(frames: GrayFrame[]): Uint8Array {
 }
 
 /** Clubhead speed from the streaks in the frames around impact (see the header). */
+/** shortest single streak the exposure method trusts, cm (longer than a club head) */
+export const MIN_EXPOSURE_STREAK_CM = 15;
+
 export function streakSpeed(frames: GrayFrame[], before: Uint8Array, corners: Pt[], matWcm: number, matDcm: number, impactT: number, opts: StreakOptions = {}): StreakEstimate {
   const dts: number[] = [];
   for (let i = 1; i < frames.length; i++) if (frames[i].t > frames[i - 1].t) dts.push(frames[i].t - frames[i - 1].t);
@@ -275,7 +278,9 @@ export function streakSpeed(frames: GrayFrame[], before: Uint8Array, corners: Pt
   let one: StreakSighting | null = null;
   if (covers.length) for (const s of covers) { if (!one || s.lengthCm > one.lengthCm) one = s; }
   else for (const s of ok) if (!one || Math.abs(s.t - exposureS / 2 - impactT) < Math.abs(one.t - exposureS / 2 - impactT)) one = s;
-  if (one) {
+  // a club head is 10-12 cm heel to toe: when the travel is shorter than the head the half-height
+  // width is the head length, not the travel, so a short single streak says nothing about speed
+  if (one && one.lengthCm >= MIN_EXPOSURE_STREAK_CM) {
     const v = one.lengthCm / 100 / exposureS;
     if (plausible(v)) return { speedMps: v, method: 'exposure', exposureS, sightings };
   }

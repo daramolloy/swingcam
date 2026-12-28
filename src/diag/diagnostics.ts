@@ -68,7 +68,7 @@ export function diagnosticsJson(d: DiagInput, now = new Date()) {
       standalone: matchMedia('(display-mode: standalone)').matches,
     },
     probe: d.probeText,
-    engine: e ? { camera: e.camera, pose: e.pose, video: e.video, errors: e.errors, state: e.state } : null,
+    engine: e ? { camera: e.camera, pose: e.pose, video: e.video, errors: e.errors, state: e.state, flow: e.flow ?? null, swingRejects: e.swingRejects ?? [] } : null,
     camera: track
       ? { label: track.label, readyState: track.readyState, muted: track.muted, settings: track.getSettings(), capabilities: track.getCapabilities?.() ?? null }
       : null,

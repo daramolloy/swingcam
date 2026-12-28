@@ -68,6 +68,10 @@ export function SettingsView({ s, set, onClose, onMatDebug, onSaveDiagnostics, u
           {onMatDebug && <button className="btn h-8 min-h-8 text-xs" onClick={onMatDebug}>Mat debug / learn from a tap</button>}
         </div>
       </Row>
+      <Row label="Swing detection">
+        <Seg value={s.swingSensitivity} options={[['strict', 'Strict'], ['normal', 'Normal'], ['relaxed', 'Relaxed']]} onChange={(v) => set({ swingSensitivity: v })} />
+        <p className="text-xs text-ink-3 mt-1">Relaxed if real swings are missed; strict if walking about counts as swings.</p>
+      </Row>
       <Row label="Address chime">
         <Seg value={s.chime ? 'on' : 'off'} options={[['on', 'On'], ['off', 'Off']]} onChange={(v) => set({ chime: v === 'on' })} />
       </Row>

@@ -75,7 +75,33 @@ export type SwingOptions = {
   walkSpeed: number;
   /** most the hips may end up from their address position during a swing, torso units */
   stepT: number;
+  /** the hip speed must last this long to count as walking (a weight shift is short) */
+  walkWindowS: number;
+  /** the hands must come back within this many torso units of the address height at impact
+   *  (doubled while the mat is not locked: the address spot is less certain) */
+  impactZoneT: number;
+  matLocked: boolean;
 };
+
+export type Sensitivity = 'strict' | 'normal' | 'relaxed';
+
+/** Presets the app applies (Settings > Swing detection). 'strict' is the class default; real
+ *  swings on a real camera need 'normal' (the default in the app): pose jitter, a weight shift,
+ *  slow takeaways and quick transitions. */
+export const SENSITIVITY: Record<Sensitivity, Partial<SwingOptions>> = {
+  strict: {},
+  normal: {
+    addressHoldS: 0.6, stillSpeed: 0.9, centreTol: 0.35, handsApartT: 1.2, hipHoldT: 0.25, scaleHold: 0.1,
+    backswingS: [0.4, 3.0], downswingS: [0.1, 0.9], walkSpeed: 2.0, walkWindowS: 0.3, stepT: 1.0, impactZoneT: 0.5,
+  },
+  relaxed: {
+    addressHoldS: 0.5, stillSpeed: 1.2, centreTol: 0.45, handsApartT: 1.5, hipHoldT: 0.4, scaleHold: 0.15,
+    backswingS: [0.3, 4.0], downswingS: [0.08, 1.2], walkSpeed: 2.5, walkWindowS: 0.4, stepT: 1.5, impactZoneT: 0.7,
+  },
+};
+
+/** A swing attempt the machine gave up on, with its numbers (debug log and diagnostics). */
+export type SwingReject = { t: number; from: SwingState; reason: string; backswingS?: number; downswingS?: number; hipSpeed?: number; stepT?: number };
 
 type Sample = {
   t: number; X: number; Y: number; noseX: number; hipX: number; hipY: number; leadX: number; leadY: number; shX: number; shY: number;
@@ -107,14 +133,24 @@ export class SwingStateMachine {
   hint = 'step onto the mat';
   /** why the last attempt went back to IDLE ('' when it did not) */
   lastReason = '';
+  /** the last 20 attempts it gave up on, with their numbers */
+  readonly rejects: SwingReject[] = [];
 
   constructor(opts: Partial<SwingOptions> = {}) {
     this.opts = {
       aspect: 16 / 9, handedness: 'right', addressHoldS: 1.0, afterS: 0.5, stillSpeed: 0.6, lostS: 0.5,
       centreX: 0.5, centreTol: 0.3, handsApartT: 1.0, hipHoldT: 0.12, scaleHold: 0.05,
       backswingS: [0.5, 2.0], downswingS: [0.15, 0.6], walkSpeed: 1.8, stepT: 0.6,
+      walkWindowS: 0.1, impactZoneT: 0.4, matLocked: false,
       ...opts,
     };
+  }
+
+  /** Apply a Settings preset (on top of the strict class defaults). */
+  setSensitivity(s: Sensitivity) {
+    const keep = { aspect: this.opts.aspect, handedness: this.opts.handedness, matLocked: this.opts.matLocked };
+    const strict = new SwingStateMachine().opts;
+    Object.assign(this.opts, strict, SENSITIVITY[s], keep);
   }
 
   get lastTiming() {
@@ -135,7 +171,9 @@ export class SwingStateMachine {
   }
 
   /** Back to IDLE because this was not a swing (or the golfer walked off). */
-  private abort(t: number, reason: string, ev: SwingEvent[]) {
+  private abort(t: number, reason: string, ev: SwingEvent[], nums: Omit<SwingReject, 't' | 'from' | 'reason'> = {}) {
+    this.rejects.push({ t, from: this.state, reason, ...nums });
+    if (this.rejects.length > 20) this.rejects.shift();
     this.reset(t);
     this.lastReason = reason;
     ev.push({ type: 'idle', t, reason });
@@ -201,17 +239,22 @@ export class SwingStateMachine {
     return dt > 0 && Number.isFinite(d) ? d / dt / (this.torso || 1) : 0;
   }
 
+  /** hip-centre speed over walkWindowS (sustained movement, not one jittery frame) */
   private hipSpeed() {
-    return this.speed(0.1, (s) => s.hipX, (s) => s.hipY);
+    return this.speed(this.opts.walkWindowS, (s) => s.hipX, (s) => s.hipY);
   }
 
   /** The first address condition that fails, in words, or '' when the golfer is at address. */
   private addressProblem(s: Sample, Tn: number, inZone: boolean): string {
     const o = this.opts;
-    if (Math.abs(s.hipImgX - o.centreX) > o.centreTol) return 'move to the middle of the mat';
-    if (s.gap > o.handsApartT * Tn) return 'hands together on the grip';
-    if (!inZone) return 'hands down at address';
-    if (this.speed() >= o.stillSpeed || this.hipSpeed() >= o.stillSpeed || this.speed(0.15, (x) => x.ankX, (x) => x.ankY) >= o.stillSpeed) return 'hold still';
+    const f1 = (v: number) => v.toFixed(1);
+    if (Math.abs(s.hipImgX - o.centreX) > o.centreTol) return `not over the mat (${s.hipImgX < o.centreX ? 'move right' : 'move left'} in the picture)`;
+    if (s.gap > o.handsApartT * Tn) return `hands not together (${f1(s.gap / Tn)} torso apart)`;
+    if (!inZone) return 'hands not at address (bring them down to the ball)';
+    const hand = this.speed(), hip = this.speed(0.15, (x) => x.hipX, (x) => x.hipY), feet = this.speed(0.15, (x) => x.ankX, (x) => x.ankY);
+    // hips and ankles jitter more than the wrists in real pose output: more tolerance there
+    const handMoving = hand >= o.stillSpeed, hipMoving = hip >= 1.5 * o.stillSpeed, feetMoving = feet >= 2 * o.stillSpeed;
+    if (handMoving || hipMoving || feetMoving) return `not still (${handMoving ? 'hands' : hipMoving ? 'hips' : 'feet'} moving)`;
     return '';
   }
 
@@ -221,7 +264,7 @@ export class SwingStateMachine {
     if (!s) {
       if (this.lostSince < 0) this.lostSince = t;
       const active = this.state === 'ADDRESS' || this.state === 'BACKSWING' || this.state === 'DOWNSWING';
-      if (active && t - this.lostSince > this.opts.lostS) this.abort(t, 'golfer lost', ev);
+      if (active && t - this.lostSince > this.opts.lostS) this.abort(t, this.state === 'ADDRESS' ? 'golfer lost' : `rejected: golfer lost for ${this.opts.lostS} s mid-swing`, ev);
       if (this.state === 'IDLE') this.hint = 'step into view';
       if (this.state === 'FOLLOW_THROUGH') this.followThrough(t, ev);
       this.stillSince = -1;
@@ -262,7 +305,7 @@ export class SwingStateMachine {
           } else {
             this.stillSince = -1;
             this.hold = null;
-            this.hint = problem || 'hold still';
+            this.hint = problem || 'hips moving (stand still over the ball)';
           }
           break;
         }
@@ -278,7 +321,7 @@ export class SwingStateMachine {
         const rise = (a.Y - s.Y) / Tn;
         const disp = Math.hypot(s.X - a.X, s.Y - a.Y) / Tn;
         if (this.moved(s, Tn)) {
-          this.abort(t, 'walked off the mat', ev);
+          this.abortMoved(t, s, Tn, ev);
         } else if (rise > 0.25) {
           this.takeawayT = this.backtrackTakeaway(a);
           this.state = 'BACKSWING';
@@ -293,7 +336,7 @@ export class SwingStateMachine {
       case 'BACKSWING': {
         const top = this.top!;
         if (this.moved(s, Tn)) {
-          this.abort(t, 'walked off the mat', ev);
+          this.abortMoved(t, s, Tn, ev);
           break;
         }
         if (s.Y < top.Y) {
@@ -305,26 +348,27 @@ export class SwingStateMachine {
         if ((s.Y - top.Y) / Tn > 0.5) {
           top.t = this.topTime(top.i, top.Y);
           const bs = top.t - this.takeawayT;
-          if (bs < bMin) this.abort(t, 'not a swing: backswing too quick', ev);
-          else if (bs > bMax) this.abort(t, 'not a swing: backswing too slow', ev);
+          if (bs < bMin) this.abort(t, `rejected: backswing ${bs.toFixed(2)} s < ${bMin} s (too quick)`, ev, { backswingS: bs });
+          else if (bs > bMax) this.abort(t, `rejected: backswing ${bs.toFixed(2)} s > ${bMax} s (too slow)`, ev, { backswingS: bs });
           else {
             this.state = 'DOWNSWING';
             ev.push({ type: 'top', t: top.t, detectedAt: t });
           }
         } else if (t - this.takeawayT > bMax + 0.5) {
-          this.abort(t, 'backswing timeout', ev);
+          this.abort(t, `rejected: no top of the backswing within ${(bMax + 0.5).toFixed(1)} s (backswing too slow)`, ev, { backswingS: t - this.takeawayT });
         }
         break;
       }
       case 'DOWNSWING': {
         const a = this.addr!;
         if (this.moved(s, Tn)) {
-          this.abort(t, 'walked off the mat', ev);
+          this.abortMoved(t, s, Tn, ev);
           break;
         }
         const prev = this.hist[this.hist.length - 2];
         // the hands must come back down through the address zone (over the mat) at impact
-        const low = s.Y > a.Y - 0.4 * Tn;
+        const zone = this.opts.impactZoneT * (this.opts.matLocked ? 1 : 2);
+        const low = s.Y > a.Y - zone * Tn;
         if (prev && low && prev.X < a.X && s.X >= a.X) {
           // hands sweep back through the address position: impact (linear interpolation)
           const k = (a.X - prev.X) / (s.X - prev.X || 1e-9);
@@ -335,7 +379,7 @@ export class SwingStateMachine {
           for (let i = this.hist.length - 1; i >= 0 && this.hist[i].t >= this.top!.t; i--) if (this.hist[i].Y > this.hist[iMax].Y) iMax = i;
           this.setImpact(this.refineExtremum(iMax, 'Y'), s, t, ev);
         } else if (t - this.top!.t > this.opts.downswingS[1] + 0.3) {
-          this.abort(t, 'not a swing: downswing too slow', ev);
+          this.abort(t, `rejected: hands not back at the ball within ${(this.opts.downswingS[1] + 0.3).toFixed(1)} s of the top (downswing too slow, or they stayed high)`, ev, { downswingS: t - this.top!.t });
         }
         break;
       }
@@ -355,6 +399,13 @@ export class SwingStateMachine {
     }
   }
 
+  private abortMoved(t: number, s: Sample, Tn: number, ev: SwingEvent[]) {
+    const a = this.addr!.sample;
+    const v = this.hipSpeed(), d = Math.hypot(s.hipX - a.hipX, s.hipY - a.hipY) / Tn;
+    const why = v > this.opts.walkSpeed ? `hips moving ${v.toFixed(1)} torso/s for ${this.opts.walkWindowS} s` : `hips ${d.toFixed(2)} torso off the address spot`;
+    this.abort(t, `${this.state === 'ADDRESS' ? 'left address' : 'rejected'}: walked off the mat (${why})`, ev, { hipSpeed: v, stepT: d });
+  }
+
   /** The hips are moving like walking, or have ended up off the address spot. */
   private moved(s: Sample, Tn: number) {
     const a = this.addr!.sample;
@@ -367,7 +418,7 @@ export class SwingStateMachine {
     const [dMin, dMax] = this.opts.downswingS;
     const ds = tImpact - this.top!.t;
     if (ds < dMin || ds > dMax) {
-      this.abort(t, ds < dMin ? 'not a swing: downswing too quick' : 'not a swing: downswing too slow', ev);
+      this.abort(t, ds < dMin ? `rejected: downswing ${ds.toFixed(2)} s < ${dMin} s (too quick)` : `rejected: downswing ${ds.toFixed(2)} s > ${dMax} s (too slow)`, ev, { downswingS: ds, backswingS: this.top!.t - this.takeawayT });
       return;
     }
     this.impact = { t: tImpact, sample: s };

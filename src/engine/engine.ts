@@ -18,6 +18,7 @@ import type { DeviceCaps, Profile } from '../device/caps.ts';
 import { pwaStatus } from '../device/pwa.ts';
 import { AdaptiveQuality } from '../perf/quality.ts';
 import { drawSkeleton } from './skeleton.ts';
+import type { SwingReject } from '../core/swingState.ts';
 
 export type EngineDom = {
   video: HTMLVideoElement;
@@ -43,6 +44,8 @@ export type DebugInfo = {
   state: string;
   /** the badge: READY / ADDRESS / SWING / RESULT and what it waits for */
   flow?: { phase: string; waiting: string };
+  /** swing attempts the detector gave up on, with their numbers (last 20) */
+  swingRejects?: SwingReject[];
   device: { os: string; browser: string; engine: string; mobile: boolean; features: object; profile: Profile | null } | null;
   quality: { adaptive: boolean; level: number; inputMax: number; stride: number; meanMs: number; budgetMs: number; changes: number; floor: number };
   memory: { ringSlots: number; ringFps: number; replaySeconds: number };

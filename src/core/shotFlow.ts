@@ -20,9 +20,10 @@ export const RESULT_S = 3;
 /** longest the machine may stay in PROCESS (the app calls finishProcessing() right after the shot) */
 export const PROCESS_STUCK_S = 1.5;
 /** longest possible SWING: backswing limit + 0.5 s, downswing limit + 0.3 s, after frame, processing */
-export const SWING_MAX_S = 2.5 + 0.9 + 0.5 + PROCESS_STUCK_S + 0.5;
-/** seconds a "why not" reason stays on the READY badge */
-export const REASON_S = 4;
+export const SWING_MAX_S = 4.5 + 1.5 + 0.5 + PROCESS_STUCK_S + 0.5; // the 'relaxed' limits
+
+/** seconds a "why not" reason (a rejected swing) stays on the badge line */
+export const REASON_S = 5;
 
 export const PHASE_COLOR: Record<Phase, string> = {
   READY: 'rgba(255,255,255,0.15)',
@@ -62,7 +63,7 @@ export class ShotFlow {
     switch (m.state) {
       case 'ADDRESS':
         phase = 'ADDRESS';
-        waiting = m.hint || 'swing when ready';
+        waiting = this.withReason(t, m.hint || 'swing when ready');
         break;
       case 'BACKSWING':
       case 'DOWNSWING':
@@ -80,7 +81,7 @@ export class ShotFlow {
           waiting = 'address the ball for the next shot';
         } else {
           phase = 'READY';
-          waiting = (t < this.reasonUntil && this.reason) || m.hint || 'step onto the mat';
+          waiting = this.withReason(t, m.hint || 'step onto the mat');
         }
     }
     if (phase !== this.phase) {
@@ -98,6 +99,11 @@ export class ShotFlow {
     this.phase = 'READY';
     this.since = t;
     this.waiting = this.reason;
+  }
+
+  /** the live arming condition, after the last rejection while it is fresh */
+  private withReason(t: number, hint: string) {
+    return t < this.reasonUntil && this.reason ? `${this.reason} · ${hint}` : hint;
   }
 
   private say(t: number, reason: string) {

@@ -224,6 +224,7 @@ export default function App() {
     matRef.current.configure(ps.matWidthCm, ps.matDepthCm, ps.ballLineCm, ps.manualCorners, ps.matMode, ps.customMat, ps.matColor);
     if (patch.manualCorners) setMatStatus({ ...matRef.current.status });
     if (patch.handedness && !demoRef.current) sessionRef.current?.setHandedness(next.handedness);
+    if (patch.swingSensitivity) sessionRef.current?.setSensitivity(next.swingSensitivity);
   }
 
   function onShot(c: ShotCapture) {
@@ -403,10 +404,12 @@ export default function App() {
           },
         },
         s.handedness,
-        { replaySeconds: profile.replaySeconds, cameraFps: info.settingsFps },
+        { replaySeconds: profile.replaySeconds, cameraFps: info.settingsFps, sensitivity: s.swingSensitivity },
       );
       sessionRef.current = session;
       eng.onFrame(() => mat.draw(eng.overlayCtx));
+      // with the mat found, the address spot is certain and the impact check can be tight
+      eng.onFrame(() => session.setMatLocked(!!mat.status.fit));
       // the setup guide's frame check: plain writes to a ref, nothing else
       eng.onFrame((f) => {
         const fc = frameCheckRef.current;

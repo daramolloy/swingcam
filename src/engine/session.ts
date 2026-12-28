@@ -2,7 +2,7 @@
 // (preallocated canvases), mat snapshots and the state badge. Still no React in here:
 // the only way out is the `onShot` callback, once per swing.
 import { FrameRing } from '../core/ringBuffer.ts';
-import { SwingStateMachine, type SwingEvent, type SwingState, type SwingTiming } from '../core/swingState.ts';
+import { SwingStateMachine, type Sensitivity, type SwingEvent, type SwingState, type SwingTiming } from '../core/swingState.ts';
 import { PHASE_COLOR, ShotFlow, type Phase } from '../core/shotFlow.ts';
 import type { Engine, FrameCtx } from './engine.ts';
 import { LandmarkLog } from '../diag/sessionRecorder.ts';
@@ -89,14 +89,26 @@ export class SwingSession {
   private replaySeconds: number;
   private ringFps: number;
 
-  constructor(engine: Engine, hooks: SessionHooks, handedness: 'right' | 'left' = 'right', opts: { replaySeconds?: number; cameraFps?: number } = {}) {
+  constructor(engine: Engine, hooks: SessionHooks, handedness: 'right' | 'left' = 'right', opts: { replaySeconds?: number; cameraFps?: number; sensitivity?: Sensitivity } = {}) {
     this.engine = engine;
     this.replaySeconds = opts.replaySeconds ?? REPLAY_SECONDS;
     this.ringFps = ringFpsFor(opts.cameraFps ?? 60);
     this.hooks = hooks;
     this.machine = new SwingStateMachine({ handedness });
+    this.machine.setSensitivity(opts.sensitivity ?? 'normal');
     engine.onFrame((f) => this.frame(f));
     engine.debug.events = this.events;
+    engine.debug.swingRejects = this.machine.rejects;
+  }
+
+  setSensitivity(s: Sensitivity) {
+    this.machine.setSensitivity(s);
+    this.machine.reset();
+  }
+
+  /** a locked mat makes the address spot certain: the impact zone can be tighter */
+  setMatLocked(on: boolean) {
+    (this.machine.opts as { matLocked: boolean }).matLocked = on;
   }
 
   setHandedness(h: 'right' | 'left') {
@@ -200,6 +212,11 @@ export class SwingSession {
 
   private handle(e: SwingEvent, f: FrameCtx) {
     this.events.push(e);
+    if (e.type === 'idle') {
+      // every attempt the detector gave up on, with its numbers: ?debug=1 log (and diagnostics)
+      const r = this.machine.rejects[this.machine.rejects.length - 1];
+      console.info('swing:', e.reason, r && r.t === e.t ? JSON.stringify({ from: r.from, backswingS: r.backswingS, downswingS: r.downswingS, hipSpeed: r.hipSpeed, stepT: r.stepT }) : '');
+    }
     if (this.events.length > 200) this.events.splice(0, 100);
     this.hooks.onEvent?.(e);
     switch (e.type) {

@@ -31,6 +31,8 @@ export type Settings = {
   exposureS: number | null;
   /** mat colour thresholds for the auto fit (Settings, or learned from a tap in Mat debug) */
   matColor: MatColor;
+  /** how strict the swing detector is (Settings > Swing detection) */
+  swingSensitivity: 'strict' | 'normal' | 'relaxed';
 };
 
 export const DEFAULTS: Settings = {
@@ -50,6 +52,7 @@ export const DEFAULTS: Settings = {
   customMat: null,
   exposureS: null,
   matColor: DEFAULT_MAT_COLOR,
+  swingSensitivity: 'normal',
 };
 
 const KEY = 'swingcam.settings.v1';
